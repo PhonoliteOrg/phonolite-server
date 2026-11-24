@@ -1,13 +1,15 @@
+#[path = "download_jobs/legacy.rs"]
+mod legacy;
+
+use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use crate::download_profile::DownloadProfile;
 use redb::{Database, ReadableTable, TableDefinition, TableError};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
-#[path = "download_jobs/legacy.rs"]
-mod legacy;
+use crate::download_profile::DownloadProfile;
 
 const RECORD_JSON_PREFIX: &[u8] = b"phonolite-download-json-v1\0";
 
@@ -16,12 +18,12 @@ const RECORD_JSON_PREFIX: &[u8] = b"phonolite-download-json-v1\0";
 // tables for recovery, but never serve their jobs, indexes, or event snapshots
 // through the account-isolated store. The HTTP download protocol remains v2.
 const DOWNLOAD_JOBS_TABLE: TableDefinition<&str, &[u8]> = TableDefinition::new("download_jobs_v3");
-const DOWNLOAD_JOB_REQUEST_INDEX: TableDefinition<&str, &[u8]> =
-    TableDefinition::new("download_job_request_index_v3");
-const DOWNLOAD_JOB_SCOPE_INDEX: TableDefinition<&str, &[u8]> =
-    TableDefinition::new("download_job_scope_index_v3");
-const DOWNLOAD_JOB_EVENTS_TABLE: TableDefinition<&str, &[u8]> =
-    TableDefinition::new("download_job_events_v3");
+const DOWNLOAD_JOB_REQUEST_INDEX: TableDefinition<&str, &[u8]> = TableDefinition::new("download_job_request_index_v3");
+const DOWNLOAD_JOB_SCOPE_INDEX: TableDefinition<&str, &[u8]> = TableDefinition::new("download_job_scope_index_v3");
+const DOWNLOAD_JOB_EVENTS_TABLE: TableDefinition<&str, &[u8]> = TableDefinition::new("download_job_events_v3");
+const MAX_JOBS_PER_USER: usize = 128;
+const MAX_EVENTS_PER_JOB: u64 = 64;
+const MAX_JOB_BYTES_PER_USER: usize = 32 * 1024 * 1024;
 
 #[derive(Clone)]
 pub struct DownloadJobStore {
@@ -35,21 +37,17 @@ impl DownloadJobStore {
 
     pub fn init_tables(&self) -> Result<(), String> {
         let write_txn = ::library::begin_write(&self.db).map_err(|err| err.to_string())?;
+
         {
-            let _ = write_txn
-                .open_table(DOWNLOAD_JOBS_TABLE)
-                .map_err(|err| err.to_string())?;
-            let _ = write_txn
-                .open_table(DOWNLOAD_JOB_REQUEST_INDEX)
-                .map_err(|err| err.to_string())?;
-            let _ = write_txn
-                .open_table(DOWNLOAD_JOB_SCOPE_INDEX)
-                .map_err(|err| err.to_string())?;
-            let _ = write_txn
-                .open_table(DOWNLOAD_JOB_EVENTS_TABLE)
-                .map_err(|err| err.to_string())?;
+            let _ = write_txn.open_table(DOWNLOAD_JOBS_TABLE).map_err(|err| err.to_string())?;
+            let _ = write_txn.open_table(DOWNLOAD_JOB_REQUEST_INDEX).map_err(|err| err.to_string())?;
+            let _ = write_txn.open_table(DOWNLOAD_JOB_SCOPE_INDEX).map_err(|err| err.to_string())?;
+            let _ = write_txn.open_table(DOWNLOAD_JOB_EVENTS_TABLE).map_err(|err| err.to_string())?;
         }
+
         write_txn.commit().map_err(|err| err.to_string())?;
+        self.compact_events()?;
+
         let read_txn = self.db.begin_read().map_err(|err| err.to_string())?;
         match read_txn.open_table(TableDefinition::<&str, &[u8]>::new("download_jobs_v2")) {
             Ok(table) => {
@@ -57,14 +55,61 @@ impl DownloadJobStore {
                 if legacy_jobs > 0 {
                     tracing::warn!(
                         legacy_jobs,
-                        "Old download queues may contain shared personalization data; preserved but retired from account access. Recreate download queues to generate account-isolated metadata."
+                        "Old download queues may contain shared personalization data; preserved but retired from \
+                            account access. Recreate download queues to generate account-isolated metadata."
                     );
                 }
             }
             Err(TableError::TableDoesNotExist(_)) => {}
             Err(err) => return Err(err.to_string()),
         }
+
         Ok(())
+    }
+
+    fn compact_events(&self) -> Result<(), String> {
+        let read_txn = self.db.begin_read().map_err(|err| err.to_string())?;
+        let jobs = read_txn.open_table(DOWNLOAD_JOBS_TABLE).map_err(|err| err.to_string())?;
+        let mut job_cursors = HashMap::new();
+        for entry in jobs.iter().map_err(|err| err.to_string())? {
+            let (_, value) = entry.map_err(|err| err.to_string())?;
+            let job: DownloadJob = decode_value(value.value())?;
+            job_cursors.insert(job.job_id, job.event_cursor);
+        }
+        drop(jobs);
+        let events = read_txn.open_table(DOWNLOAD_JOB_EVENTS_TABLE).map_err(|err| err.to_string())?;
+        let mut remove = Vec::new();
+        let mut rewrite = Vec::new();
+        for entry in events.iter().map_err(|err| err.to_string())? {
+            let (key, value) = entry.map_err(|err| err.to_string())?;
+            let key = key.value().to_string();
+            let mut event: DownloadJobEvent = decode_value(value.value())?;
+            if job_cursors
+                .get(&event.job_id)
+                .is_none_or(|cursor| event.cursor <= cursor.saturating_sub(MAX_EVENTS_PER_JOB))
+            {
+                remove.push(key);
+            } else if event.job.take().is_some() {
+                rewrite.push((key, encode_value(&event)?));
+            }
+        }
+        drop(events);
+        drop(read_txn);
+
+        if remove.is_empty() && rewrite.is_empty() {
+            return Ok(());
+        }
+        let write_txn = ::library::begin_write(&self.db).map_err(|err| err.to_string())?;
+        {
+            let mut events = write_txn.open_table(DOWNLOAD_JOB_EVENTS_TABLE).map_err(|err| err.to_string())?;
+            for key in remove {
+                events.remove(key.as_str()).map_err(|err| err.to_string())?;
+            }
+            for (key, bytes) in rewrite {
+                events.insert(key.as_str(), bytes.as_slice()).map_err(|err| err.to_string())?;
+            }
+        }
+        write_txn.commit().map_err(|err| err.to_string())
     }
 
     pub fn create_record(
@@ -75,14 +120,7 @@ impl DownloadJobStore {
         scope: DownloadJobScope,
         items: Vec<DownloadJobItem>,
     ) -> DownloadJob {
-        self.create_record_with_profile(
-            user_id,
-            client_id,
-            client_request_id,
-            scope,
-            items,
-            DownloadProfile::Original,
-        )
+        self.create_record_with_profile(user_id, client_id, client_request_id, scope, items, DownloadProfile::Original)
     }
 
     pub fn create_record_with_profile(
@@ -95,14 +133,8 @@ impl DownloadJobStore {
         profile: DownloadProfile,
     ) -> DownloadJob {
         let now = now_millis();
-        let ready_count = items
-            .iter()
-            .filter(|item| item.status == DownloadJobItemStatus::ReadyToDownload)
-            .count();
-        let failed_count = items
-            .iter()
-            .filter(|item| item.status == DownloadJobItemStatus::MetadataFailed)
-            .count();
+        let ready_count = items.iter().filter(|item| item.status == DownloadJobItemStatus::ReadyToDownload).count();
+        let failed_count = items.iter().filter(|item| item.status == DownloadJobItemStatus::MetadataFailed).count();
         let status = if ready_count > 0 {
             DownloadJobStatus::ReadyToDownload
         } else if failed_count > 0 {
@@ -110,6 +142,7 @@ impl DownloadJobStore {
         } else {
             DownloadJobStatus::Queued
         };
+
         DownloadJob {
             profile,
             job_id: Uuid::new_v4().to_string(),
@@ -138,33 +171,26 @@ impl DownloadJobStore {
             Err(TableError::TableDoesNotExist(_)) => return Ok(None),
             Err(err) => return Err(err.to_string()),
         };
+
         let value = table
             .get(job_id)
             .map_err(|err| err.to_string())?
             .map(|value| decode_value(value.value()))
             .transpose()?;
+
         Ok(value)
     }
 
-    pub fn get_by_request(
-        &self,
-        user_id: &str,
-        client_id: &str,
-        client_request_id: &str,
-    ) -> Result<Option<DownloadJob>, String> {
+    pub fn get_by_request(&self, user_id: &str, client_id: &str, client_request_id: &str) -> Result<Option<DownloadJob>, String> {
         let request_key = request_index_key(user_id, client_id, client_request_id);
         let Some(job_id) = self.lookup_index(DOWNLOAD_JOB_REQUEST_INDEX, &request_key)? else {
             return Ok(None);
         };
+
         self.get_job(&job_id)
     }
 
-    pub fn get_by_scope(
-        &self,
-        user_id: &str,
-        client_id: &str,
-        scope: &DownloadJobScope,
-    ) -> Result<Option<DownloadJob>, String> {
+    pub fn get_by_scope(&self, user_id: &str, client_id: &str, scope: &DownloadJobScope) -> Result<Option<DownloadJob>, String> {
         self.get_by_scope_profile(user_id, client_id, scope, DownloadProfile::Original)
     }
 
@@ -182,6 +208,7 @@ impl DownloadJobStore {
         let Some(job) = self.get_job(&job_id)? else {
             return Ok(None);
         };
+
         if job.status.blocks_new_queue() {
             Ok(Some(job))
         } else {
@@ -202,6 +229,7 @@ impl DownloadJobStore {
             Err(TableError::TableDoesNotExist(_)) => return Ok(Vec::new()),
             Err(err) => return Err(err.to_string()),
         };
+
         let mut jobs = Vec::new();
         for entry in table.iter().map_err(|err| err.to_string())? {
             let entry = entry.map_err(|err| err.to_string())?;
@@ -209,27 +237,24 @@ impl DownloadJobStore {
             if job.user_id != user_id {
                 continue;
             }
-            if client_id
-                .map(|client_id| job.client_id != client_id)
-                .unwrap_or(false)
-            {
+
+            if client_id.map(|client_id| job.client_id != client_id).unwrap_or(false) {
                 continue;
             }
-            if scope_kind
-                .map(|scope_kind| job.scope.kind != scope_kind)
-                .unwrap_or(false)
-            {
+
+            if scope_kind.map(|scope_kind| job.scope.kind != scope_kind).unwrap_or(false) {
                 continue;
             }
-            if scope_id
-                .map(|scope_id| job.scope.id.as_deref() != Some(scope_id))
-                .unwrap_or(false)
-            {
+
+            if scope_id.map(|scope_id| job.scope.id.as_deref() != Some(scope_id)).unwrap_or(false) {
                 continue;
             }
+
             jobs.push(job);
         }
+
         jobs.sort_by(|left, right| right.updated_at.cmp(&left.updated_at));
+
         Ok(jobs)
     }
 
@@ -237,73 +262,99 @@ impl DownloadJobStore {
         job.updated_at = now_millis();
         job.scope_key = scope_index_key(&job.scope);
         job.request_key = request_index_key(&job.user_id, &job.client_id, &job.client_request_id);
-        let scoped_key =
-            profile_scoped_index_key(&job.user_id, &job.client_id, &job.scope, job.profile);
+        let scoped_key = profile_scoped_index_key(&job.user_id, &job.client_id, &job.scope, job.profile);
         let bytes = encode_value(&job)?;
         let write_txn = ::library::begin_write(&self.db).map_err(|err| err.to_string())?;
+
         {
-            let mut jobs = write_txn
-                .open_table(DOWNLOAD_JOBS_TABLE)
-                .map_err(|err| err.to_string())?;
-            jobs.insert(job.job_id.as_str(), bytes.as_slice())
-                .map_err(|err| err.to_string())?;
+            let mut jobs = write_txn.open_table(DOWNLOAD_JOBS_TABLE).map_err(|err| err.to_string())?;
+            let is_new = jobs.get(job.job_id.as_str()).map_err(|err| err.to_string())?.is_none();
+            let mut own_jobs = 0;
+            let mut own_bytes = bytes.len();
+            for entry in jobs.iter().map_err(|err| err.to_string())? {
+                let (key, value) = entry.map_err(|err| err.to_string())?;
+                let existing: DownloadJob = decode_value(value.value())?;
+                if existing.user_id == job.user_id && key.value() != job.job_id {
+                    own_jobs += 1;
+                    own_bytes = own_bytes
+                        .checked_add(value.value().len())
+                        .ok_or_else(|| "download job storage limit exceeded".to_string())?;
+                    if own_bytes > MAX_JOB_BYTES_PER_USER {
+                        return Err("download job storage limit exceeded".to_string());
+                    }
+                }
+            }
+            if is_new && own_jobs >= MAX_JOBS_PER_USER {
+                return Err("download job limit exceeded".to_string());
+            }
+            if own_bytes > MAX_JOB_BYTES_PER_USER {
+                return Err("download job storage limit exceeded".to_string());
+            }
+            jobs.insert(job.job_id.as_str(), bytes.as_slice()).map_err(|err| err.to_string())?;
         }
+
         {
-            let mut requests = write_txn
-                .open_table(DOWNLOAD_JOB_REQUEST_INDEX)
-                .map_err(|err| err.to_string())?;
+            let mut requests = write_txn.open_table(DOWNLOAD_JOB_REQUEST_INDEX).map_err(|err| err.to_string())?;
             requests
                 .insert(job.request_key.as_str(), job.job_id.as_bytes())
                 .map_err(|err| err.to_string())?;
         }
+
         {
-            let mut scopes = write_txn
-                .open_table(DOWNLOAD_JOB_SCOPE_INDEX)
-                .map_err(|err| err.to_string())?;
+            let mut scopes = write_txn.open_table(DOWNLOAD_JOB_SCOPE_INDEX).map_err(|err| err.to_string())?;
             if job.status.blocks_new_queue() {
-                scopes
-                    .insert(scoped_key.as_str(), job.job_id.as_bytes())
-                    .map_err(|err| err.to_string())?;
+                scopes.insert(scoped_key.as_str(), job.job_id.as_bytes()).map_err(|err| err.to_string())?;
             } else {
                 let _ = scopes.remove(scoped_key.as_str());
             }
         }
+
         write_txn.commit().map_err(|err| err.to_string())?;
+
         Ok(job)
     }
 
     pub fn delete_job(&self, job: &DownloadJob) -> Result<(), String> {
-        let scoped_key =
-            profile_scoped_index_key(&job.user_id, &job.client_id, &job.scope, job.profile);
+        let scoped_key = profile_scoped_index_key(&job.user_id, &job.client_id, &job.scope, job.profile);
         let write_txn = ::library::begin_write(&self.db).map_err(|err| err.to_string())?;
+
         {
-            let mut jobs = write_txn
-                .open_table(DOWNLOAD_JOBS_TABLE)
-                .map_err(|err| err.to_string())?;
+            let mut jobs = write_txn.open_table(DOWNLOAD_JOBS_TABLE).map_err(|err| err.to_string())?;
             let _ = jobs.remove(job.job_id.as_str());
         }
+
         {
-            let mut requests = write_txn
-                .open_table(DOWNLOAD_JOB_REQUEST_INDEX)
-                .map_err(|err| err.to_string())?;
+            let mut requests = write_txn.open_table(DOWNLOAD_JOB_REQUEST_INDEX).map_err(|err| err.to_string())?;
             let _ = requests.remove(job.request_key.as_str());
         }
+
         {
-            let mut scopes = write_txn
-                .open_table(DOWNLOAD_JOB_SCOPE_INDEX)
-                .map_err(|err| err.to_string())?;
+            let mut scopes = write_txn.open_table(DOWNLOAD_JOB_SCOPE_INDEX).map_err(|err| err.to_string())?;
             let _ = scopes.remove(scoped_key.as_str());
         }
+
+        {
+            let mut events = write_txn.open_table(DOWNLOAD_JOB_EVENTS_TABLE).map_err(|err| err.to_string())?;
+            let prefix = format!("{}:", job.job_id);
+            let mut keys = Vec::new();
+            for entry in events.range(prefix.as_str()..).map_err(|err| err.to_string())? {
+                let (key, _) = entry.map_err(|err| err.to_string())?;
+                if !key.value().starts_with(&prefix) {
+                    break;
+                }
+                keys.push(key.value().to_string());
+            }
+            for key in keys {
+                events.remove(key.as_str()).map_err(|err| err.to_string())?;
+            }
+        }
+
         write_txn.commit().map_err(|err| err.to_string())?;
+
         Ok(())
     }
 
-    pub fn append_event(
-        &self,
-        mut job: DownloadJob,
-        kind: impl Into<String>,
-        message: impl Into<String>,
-    ) -> Result<DownloadJobEvent, String> {
+    pub fn append_event(&self, mut job: DownloadJob, kind: impl Into<String>, message: impl Into<String>) -> Result<DownloadJobEvent, String> {
         job.event_cursor = job.event_cursor.saturating_add(1);
         job.updated_at = now_millis();
         let event = DownloadJobEvent {
@@ -312,42 +363,61 @@ impl DownloadJobStore {
             kind: kind.into(),
             message: message.into(),
             created_at: job.updated_at,
-            job: Some(job.clone()),
+            // Clients can fetch the current job by ID; event history must not duplicate its full item list.
+            job: None,
         };
         let event_key = job_event_key(&job.job_id, event.cursor);
         let event_bytes = encode_value(&event)?;
         let job_bytes = encode_value(&job)?;
-        let scoped_key =
-            profile_scoped_index_key(&job.user_id, &job.client_id, &job.scope, job.profile);
+        let scoped_key = profile_scoped_index_key(&job.user_id, &job.client_id, &job.scope, job.profile);
         let write_txn = ::library::begin_write(&self.db).map_err(|err| err.to_string())?;
+
         {
-            let mut jobs = write_txn
-                .open_table(DOWNLOAD_JOBS_TABLE)
-                .map_err(|err| err.to_string())?;
-            jobs.insert(job.job_id.as_str(), job_bytes.as_slice())
-                .map_err(|err| err.to_string())?;
+            let mut jobs = write_txn.open_table(DOWNLOAD_JOBS_TABLE).map_err(|err| err.to_string())?;
+            let mut own_jobs = 0;
+            let mut own_bytes = job_bytes.len();
+            for entry in jobs.iter().map_err(|err| err.to_string())? {
+                let (key, value) = entry.map_err(|err| err.to_string())?;
+                let existing: DownloadJob = decode_value(value.value())?;
+                if existing.user_id == job.user_id && key.value() != job.job_id {
+                    own_jobs += 1;
+                    own_bytes = own_bytes
+                        .checked_add(value.value().len())
+                        .ok_or_else(|| "download job storage limit exceeded".to_string())?;
+                    if own_bytes > MAX_JOB_BYTES_PER_USER {
+                        return Err("download job storage limit exceeded".to_string());
+                    }
+                }
+            }
+            if jobs.get(job.job_id.as_str()).map_err(|err| err.to_string())?.is_none() && own_jobs >= MAX_JOBS_PER_USER {
+                return Err("download job limit exceeded".to_string());
+            }
+            if own_bytes > MAX_JOB_BYTES_PER_USER {
+                return Err("download job storage limit exceeded".to_string());
+            }
+            jobs.insert(job.job_id.as_str(), job_bytes.as_slice()).map_err(|err| err.to_string())?;
         }
+
         {
-            let mut events = write_txn
-                .open_table(DOWNLOAD_JOB_EVENTS_TABLE)
-                .map_err(|err| err.to_string())?;
-            events
-                .insert(event_key.as_str(), event_bytes.as_slice())
-                .map_err(|err| err.to_string())?;
+            let mut events = write_txn.open_table(DOWNLOAD_JOB_EVENTS_TABLE).map_err(|err| err.to_string())?;
+            events.insert(event_key.as_str(), event_bytes.as_slice()).map_err(|err| err.to_string())?;
+            if event.cursor > MAX_EVENTS_PER_JOB {
+                let oldest = job_event_key(&job.job_id, event.cursor - MAX_EVENTS_PER_JOB);
+                events.remove(oldest.as_str()).map_err(|err| err.to_string())?;
+            }
         }
+
         {
-            let mut scopes = write_txn
-                .open_table(DOWNLOAD_JOB_SCOPE_INDEX)
-                .map_err(|err| err.to_string())?;
+            let mut scopes = write_txn.open_table(DOWNLOAD_JOB_SCOPE_INDEX).map_err(|err| err.to_string())?;
             if job.status.blocks_new_queue() {
-                scopes
-                    .insert(scoped_key.as_str(), job.job_id.as_bytes())
-                    .map_err(|err| err.to_string())?;
+                scopes.insert(scoped_key.as_str(), job.job_id.as_bytes()).map_err(|err| err.to_string())?;
             } else {
                 let _ = scopes.remove(scoped_key.as_str());
             }
         }
+
         write_txn.commit().map_err(|err| err.to_string())?;
+
         Ok(event)
     }
 
@@ -358,38 +428,41 @@ impl DownloadJobStore {
             Err(TableError::TableDoesNotExist(_)) => return Ok(Vec::new()),
             Err(err) => return Err(err.to_string()),
         };
-        let prefix = format!("{}:", job_id);
+
         let mut events = Vec::new();
-        for entry in table.iter().map_err(|err| err.to_string())? {
+        let start = job_event_key(job_id, cursor.saturating_add(1));
+        let prefix = format!("{}:", job_id);
+        for entry in table.range(start.as_str()..).map_err(|err| err.to_string())? {
             let entry = entry.map_err(|err| err.to_string())?;
             let key = entry.0.value();
             if !key.starts_with(&prefix) {
-                continue;
+                break;
             }
+
             let event: DownloadJobEvent = decode_value(entry.1.value())?;
             if event.cursor > cursor {
                 events.push(event);
             }
         }
+
         events.sort_by(|left, right| left.cursor.cmp(&right.cursor));
+
         Ok(events)
     }
 
-    fn lookup_index(
-        &self,
-        table_def: TableDefinition<&str, &[u8]>,
-        key: &str,
-    ) -> Result<Option<String>, String> {
+    fn lookup_index(&self, table_def: TableDefinition<&str, &[u8]>, key: &str) -> Result<Option<String>, String> {
         let read_txn = self.db.begin_read().map_err(|err| err.to_string())?;
         let table = match read_txn.open_table(table_def) {
             Ok(table) => table,
             Err(TableError::TableDoesNotExist(_)) => return Ok(None),
             Err(err) => return Err(err.to_string()),
         };
+
         let value = table
             .get(key)
             .map_err(|err| err.to_string())?
             .map(|value| String::from_utf8_lossy(value.value()).to_string());
+
         Ok(value)
     }
 }
@@ -444,10 +517,7 @@ impl DownloadJobStatus {
     pub fn blocks_new_queue(&self) -> bool {
         !matches!(
             self,
-            DownloadJobStatus::Failed
-                | DownloadJobStatus::MetadataFailed
-                | DownloadJobStatus::Canceled
-                | DownloadJobStatus::Removing
+            DownloadJobStatus::Failed | DownloadJobStatus::MetadataFailed | DownloadJobStatus::Canceled | DownloadJobStatus::Removing
         )
     }
 }
@@ -505,20 +575,10 @@ pub struct DownloadJobEvent {
 }
 
 pub fn scoped_index_key(user_id: &str, client_id: &str, scope: &DownloadJobScope) -> String {
-    format!(
-        "{}\u{1f}{}\u{1f}{}",
-        user_id,
-        client_id.trim(),
-        scope_index_key(scope)
-    )
+    format!("{}\u{1f}{}\u{1f}{}", user_id, client_id.trim(), scope_index_key(scope))
 }
 
-fn profile_scoped_index_key(
-    user_id: &str,
-    client_id: &str,
-    scope: &DownloadJobScope,
-    profile: DownloadProfile,
-) -> String {
+fn profile_scoped_index_key(user_id: &str, client_id: &str, scope: &DownloadJobScope, profile: DownloadProfile) -> String {
     let original = scoped_index_key(user_id, client_id, scope);
     // Preserve every existing Original index key across upgrades.
     if profile == DownloadProfile::Original {
@@ -529,12 +589,7 @@ fn profile_scoped_index_key(
 }
 
 fn request_index_key(user_id: &str, client_id: &str, client_request_id: &str) -> String {
-    format!(
-        "{}\u{1f}{}\u{1f}{}",
-        user_id,
-        client_id.trim(),
-        client_request_id.trim()
-    )
+    format!("{}\u{1f}{}\u{1f}{}", user_id, client_id.trim(), client_request_id.trim())
 }
 
 fn scope_index_key(scope: &DownloadJobScope) -> String {
@@ -550,6 +605,7 @@ fn scope_index_key(scope: &DownloadJobScope) -> String {
         ids.dedup();
         return format!("track_set:{}", ids.join(","));
     }
+
     format!("{}:{}", kind, scope.id.as_deref().unwrap_or("").trim())
 }
 
@@ -562,6 +618,7 @@ fn encode_value<T: Serialize>(value: &T) -> Result<Vec<u8>, String> {
     let mut bytes = Vec::with_capacity(RECORD_JSON_PREFIX.len() + payload.len());
     bytes.extend_from_slice(RECORD_JSON_PREFIX);
     bytes.extend_from_slice(&payload);
+
     Ok(bytes)
 }
 
@@ -612,8 +669,7 @@ mod tests {
     }
 
     fn test_store() -> (DownloadJobStore, TempDb) {
-        let path =
-            std::env::temp_dir().join(format!("phonolite_download_jobs_{}.redb", Uuid::new_v4()));
+        let path = std::env::temp_dir().join(format!("phonolite_download_jobs_{}.redb", Uuid::new_v4()));
         let db = Arc::new(Database::create(&path).unwrap());
         let store = DownloadJobStore::new(db);
         store.init_tables().unwrap();
@@ -651,21 +707,10 @@ mod tests {
         let stored = store.upsert_job(job).unwrap();
 
         assert_eq!(
-            store
-                .get_by_request("user-1", "client-1", "request-1")
-                .unwrap()
-                .unwrap()
-                .job_id,
+            store.get_by_request("user-1", "client-1", "request-1").unwrap().unwrap().job_id,
             stored.job_id
         );
-        assert_eq!(
-            store
-                .get_by_scope("user-1", "client-1", &scope)
-                .unwrap()
-                .unwrap()
-                .job_id,
-            stored.job_id
-        );
+        assert_eq!(store.get_by_scope("user-1", "client-1", &scope).unwrap().unwrap().job_id, stored.job_id);
     }
 
     #[test]
@@ -686,10 +731,7 @@ mod tests {
         job.status = DownloadJobStatus::Canceled;
         store.upsert_job(job).unwrap();
 
-        assert!(store
-            .get_by_scope("user-1", "client-1", &scope)
-            .unwrap()
-            .is_none());
+        assert!(store.get_by_scope("user-1", "client-1", &scope).unwrap().is_none());
     }
 
     #[test]
@@ -701,49 +743,22 @@ mod tests {
             track_ids: vec![],
         };
         let mut ids = Vec::new();
-        for (request, profile) in [
-            DownloadProfile::Original,
-            DownloadProfile::Opus64,
-            DownloadProfile::Opus128,
-        ]
-        .into_iter()
-        .enumerate()
+        for (request, profile) in [DownloadProfile::Original, DownloadProfile::Opus64, DownloadProfile::Opus128]
+            .into_iter()
+            .enumerate()
         {
-            let job = store.create_record_with_profile(
-                "alice".into(),
-                "phone".into(),
-                request.to_string(),
-                scope.clone(),
-                vec![],
-                profile,
-            );
+            let job = store.create_record_with_profile("alice".into(), "phone".into(), request.to_string(), scope.clone(), vec![], profile);
             let job = store.upsert_job(job).unwrap();
             assert_eq!(
-                store
-                    .get_by_scope_profile("alice", "phone", &scope, profile)
-                    .unwrap()
-                    .unwrap()
-                    .job_id,
+                store.get_by_scope_profile("alice", "phone", &scope, profile).unwrap().unwrap().job_id,
                 job.job_id
             );
-            assert!(store
-                .get_by_scope_profile("bob", "phone", &scope, profile)
-                .unwrap()
-                .is_none());
+            assert!(store.get_by_scope_profile("bob", "phone", &scope, profile).unwrap().is_none());
             ids.push(job.job_id);
         }
-        assert_eq!(
-            ids.iter().collect::<std::collections::HashSet<_>>().len(),
-            3
-        );
-        assert_eq!(
-            store
-                .get_by_scope("alice", "phone", &scope)
-                .unwrap()
-                .unwrap()
-                .job_id,
-            ids[0]
-        );
+
+        assert_eq!(ids.iter().collect::<std::collections::HashSet<_>>().len(), 3);
+        assert_eq!(store.get_by_scope("alice", "phone", &scope).unwrap().unwrap().job_id, ids[0]);
         assert_eq!(
             store
                 .get_by_scope_profile("alice", "phone", &scope, DownloadProfile::Opus64)
@@ -783,23 +798,11 @@ mod tests {
             track_ids: Vec::new(),
         };
         let job = store
-            .upsert_job(store.create_record(
-                "user-1".to_string(),
-                "client-1".to_string(),
-                "request-1".to_string(),
-                scope,
-                Vec::new(),
-            ))
+            .upsert_job(store.create_record("user-1".to_string(), "client-1".to_string(), "request-1".to_string(), scope, Vec::new()))
             .unwrap();
-        let first = store
-            .append_event(job.clone(), "created", "created")
-            .unwrap();
+        let first = store.append_event(job.clone(), "created", "created").unwrap();
         let second = store
-            .append_event(
-                store.get_job(&job.job_id).unwrap().unwrap(),
-                "updated",
-                "updated",
-            )
+            .append_event(store.get_job(&job.job_id).unwrap().unwrap(), "updated", "updated")
             .unwrap();
 
         let replay = store.events_after(&job.job_id, first.cursor).unwrap();
@@ -809,14 +812,101 @@ mod tests {
     }
 
     #[test]
+    fn job_events_keep_bounded_history_and_delete_with_the_job() {
+        let (store, _db) = test_store();
+        let scope = DownloadJobScope {
+            kind: "track".into(),
+            id: Some("track-1".into()),
+            track_ids: Vec::new(),
+        };
+        let job = store
+            .upsert_job(store.create_record("alice".into(), "client".into(), "request".into(), scope, Vec::new()))
+            .unwrap();
+        for _ in 0..MAX_EVENTS_PER_JOB + 5 {
+            let current = store.get_job(&job.job_id).unwrap().unwrap();
+            store.append_event(current, "changed", "changed").unwrap();
+        }
+        let events = store.events_after(&job.job_id, 0).unwrap();
+        assert_eq!(events.len() as u64, MAX_EVENTS_PER_JOB);
+        assert!(events.iter().all(|event| event.job.is_none()));
+        store.delete_job(&store.get_job(&job.job_id).unwrap().unwrap()).unwrap();
+        assert!(store.events_after(&job.job_id, 0).unwrap().is_empty());
+    }
+
+    #[test]
+    fn startup_removes_orphan_events_and_old_job_snapshots() {
+        let (store, _db) = test_store();
+        let scope = DownloadJobScope {
+            kind: "track".into(),
+            id: Some("track-1".into()),
+            track_ids: Vec::new(),
+        };
+        let job = store
+            .upsert_job(store.create_record("alice".into(), "client".into(), "request".into(), scope, Vec::new()))
+            .unwrap();
+        let current = store.append_event(job, "created", "created").unwrap();
+        let mut legacy = current.clone();
+        legacy.job = store.get_job(&legacy.job_id).unwrap();
+        let orphan = DownloadJobEvent {
+            job_id: "deleted-job".into(),
+            ..legacy.clone()
+        };
+        let write = ::library::begin_write(&store.db).unwrap();
+        {
+            let mut table = write.open_table(DOWNLOAD_JOB_EVENTS_TABLE).unwrap();
+            table
+                .insert(
+                    job_event_key(&legacy.job_id, legacy.cursor).as_str(),
+                    encode_value(&legacy).unwrap().as_slice(),
+                )
+                .unwrap();
+            table
+                .insert(
+                    job_event_key(&orphan.job_id, orphan.cursor).as_str(),
+                    encode_value(&orphan).unwrap().as_slice(),
+                )
+                .unwrap();
+        }
+        write.commit().unwrap();
+
+        store.init_tables().unwrap();
+        assert!(store.events_after(&legacy.job_id, 0).unwrap()[0].job.is_none());
+        assert!(store.events_after(&orphan.job_id, 0).unwrap().is_empty());
+    }
+
+    #[test]
+    fn account_job_quota_rejects_new_jobs_but_allows_updates() {
+        let (store, _db) = test_store();
+        let scope = DownloadJobScope {
+            kind: "track".into(),
+            id: Some("track-1".into()),
+            track_ids: Vec::new(),
+        };
+        let mut first = None;
+        for index in 0..MAX_JOBS_PER_USER {
+            let job = store
+                .upsert_job(store.create_record("alice".into(), "client".into(), format!("request-{index}"), scope.clone(), Vec::new()))
+                .unwrap();
+            first.get_or_insert(job);
+        }
+        assert_eq!(
+            store
+                .upsert_job(store.create_record("alice".into(), "client".into(), "overflow".into(), scope.clone(), Vec::new()))
+                .unwrap_err(),
+            "download job limit exceeded"
+        );
+        store.upsert_job(first.unwrap()).unwrap();
+        store
+            .upsert_job(store.create_record("bob".into(), "client".into(), "request".into(), scope, Vec::new()))
+            .unwrap();
+    }
+
+    #[test]
     fn shared_personalization_snapshots_are_retired_without_changing_legacy_tables() {
         const LEGACY_JOBS: TableDefinition<&str, &[u8]> = TableDefinition::new("download_jobs_v2");
-        const LEGACY_REQUESTS: TableDefinition<&str, &[u8]> =
-            TableDefinition::new("download_job_request_index_v2");
-        const LEGACY_SCOPES: TableDefinition<&str, &[u8]> =
-            TableDefinition::new("download_job_scope_index_v2");
-        const LEGACY_EVENTS: TableDefinition<&str, &[u8]> =
-            TableDefinition::new("download_job_events_v2");
+        const LEGACY_REQUESTS: TableDefinition<&str, &[u8]> = TableDefinition::new("download_job_request_index_v2");
+        const LEGACY_SCOPES: TableDefinition<&str, &[u8]> = TableDefinition::new("download_job_scope_index_v2");
+        const LEGACY_EVENTS: TableDefinition<&str, &[u8]> = TableDefinition::new("download_job_events_v2");
         let (store, _db) = test_store();
         let scopes = [
             DownloadJobScope {
@@ -830,24 +920,23 @@ mod tests {
                 track_ids: Vec::new(),
             },
         ];
-        let shared_metadata: crate::offline_metadata::OfflineTrackMetadata =
-            serde_json::from_value(serde_json::json!({
-                "schema_version": 6,
-                "track": {
-                    "id": "track-from-shared-collection", "title": "Song", "artist": "Artist",
-                    "album": "Album", "artist_id": "artist", "album_id": "album",
-                    "duration_ms": 1000, "genres": [], "liked": true, "in_playlists": true
-                },
-                "album": {
-                    "id": "album", "artist_id": "artist", "artist_ids": ["artist"],
-                    "artist_name": "Artist", "artist_names": ["Artist"], "title": "Album",
-                    "genres": [], "track_count": 1
-                },
-                "artist": {
-                    "id": "artist", "name": "Artist", "genres": [], "album_count": 1
-                }
-            }))
-            .unwrap();
+        let shared_metadata: crate::offline_metadata::OfflineTrackMetadata = serde_json::from_value(serde_json::json!({
+            "schema_version": 6,
+            "track": {
+                "id": "track-from-shared-collection", "title": "Song", "artist": "Artist",
+                "album": "Album", "artist_id": "artist", "album_id": "album",
+                "duration_ms": 1000, "genres": [], "liked": true, "in_playlists": true
+            },
+            "album": {
+                "id": "album", "artist_id": "artist", "artist_ids": ["artist"],
+                "artist_name": "Artist", "artist_names": ["Artist"], "title": "Album",
+                "genres": [], "track_count": 1
+            },
+            "artist": {
+                "id": "artist", "name": "Artist", "genres": [], "album_count": 1
+            }
+        }))
+        .unwrap();
         let mut old_rows = Vec::new();
         for (index, scope) in scopes.iter().enumerate() {
             let mut job = store.create_record(
@@ -901,25 +990,18 @@ mod tests {
                 .unwrap()
                 .insert(event_key.as_str(), event_bytes.as_slice())
                 .unwrap();
+
             txn.commit().unwrap();
+
             old_rows.push((job, job_bytes, scope_key, event_key, event_bytes));
         }
 
         store.init_tables().unwrap();
-        assert!(store
-            .list_jobs("alice", None, None, None)
-            .unwrap()
-            .is_empty());
+        assert!(store.list_jobs("alice", None, None, None).unwrap().is_empty());
         for (old_job, _, _, _, _) in &old_rows {
             assert!(store.get_job(&old_job.job_id).unwrap().is_none());
-            assert!(store
-                .get_by_request("alice", "client", &old_job.client_request_id)
-                .unwrap()
-                .is_none());
-            assert!(store
-                .get_by_scope("alice", "client", &old_job.scope)
-                .unwrap()
-                .is_none());
+            assert!(store.get_by_request("alice", "client", &old_job.client_request_id).unwrap().is_none());
+            assert!(store.get_by_scope("alice", "client", &old_job.scope).unwrap().is_none());
             assert!(store.events_after(&old_job.job_id, 0).unwrap().is_empty());
         }
 
@@ -939,50 +1021,28 @@ mod tests {
             assert_ne!(fresh.job_id, old_job.job_id);
             assert!(fresh.items.is_empty());
             assert_eq!(
-                store
-                    .get_by_request("alice", "client", &fresh.client_request_id)
-                    .unwrap()
-                    .unwrap()
-                    .job_id,
+                store.get_by_request("alice", "client", &fresh.client_request_id).unwrap().unwrap().job_id,
                 fresh.job_id
             );
-            assert_eq!(
-                store
-                    .get_by_scope("alice", "client", &fresh.scope)
-                    .unwrap()
-                    .unwrap()
-                    .job_id,
-                fresh.job_id
-            );
-            assert!(store
-                .get_by_request("bob", "client", &fresh.client_request_id)
-                .unwrap()
-                .is_none());
-            store
-                .append_event(fresh.clone(), "created", "Account-isolated queue")
-                .unwrap();
+            assert_eq!(store.get_by_scope("alice", "client", &fresh.scope).unwrap().unwrap().job_id, fresh.job_id);
+            assert!(store.get_by_request("bob", "client", &fresh.client_request_id).unwrap().is_none());
+            store.append_event(fresh.clone(), "created", "Account-isolated queue").unwrap();
             assert_eq!(store.events_after(&fresh.job_id, 0).unwrap().len(), 1);
             assert!(store.events_after(&old_job.job_id, 0).unwrap().is_empty());
             fresh_jobs.push(fresh);
         }
+
         assert_eq!(store.list_jobs("alice", None, None, None).unwrap().len(), 2);
         assert!(store.list_jobs("bob", None, None, None).unwrap().is_empty());
         for fresh in fresh_jobs {
             store.delete_job(&fresh).unwrap();
         }
+
         store.init_tables().unwrap();
-        assert!(store
-            .list_jobs("alice", None, None, None)
-            .unwrap()
-            .is_empty());
+        assert!(store.list_jobs("alice", None, None, None).unwrap().is_empty());
 
         let txn = store.db.begin_read().unwrap();
-        for (definition, key_column) in [
-            (LEGACY_JOBS, 0),
-            (LEGACY_REQUESTS, 1),
-            (LEGACY_SCOPES, 2),
-            (LEGACY_EVENTS, 3),
-        ] {
+        for (definition, key_column) in [(LEGACY_JOBS, 0), (LEGACY_REQUESTS, 1), (LEGACY_SCOPES, 2), (LEGACY_EVENTS, 3)] {
             let table = txn.open_table(definition).unwrap();
             assert_eq!(table.len().unwrap(), 2);
             for (job, job_bytes, scope_key, event_key, event_bytes) in &old_rows {

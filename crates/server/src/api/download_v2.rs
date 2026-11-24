@@ -796,6 +796,9 @@ fn failed_item(
 }
 
 fn store_error(message: String) -> (StatusCode, Json<crate::state::ErrorResponse>) {
+    if matches!(message.as_str(), "download job limit exceeded" | "download job storage limit exceeded") {
+        return json_error(StatusCode::TOO_MANY_REQUESTS, message);
+    }
     json_error(
         StatusCode::INTERNAL_SERVER_ERROR,
         format!("download job store error: {}", message),

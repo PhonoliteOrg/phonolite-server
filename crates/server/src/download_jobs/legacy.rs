@@ -1,10 +1,9 @@
 //! Read the original positional download snapshots without changing their schema.
 //! New writes use a tagged JSON record so additive credit fields survive upgrades.
+
 use serde::{Deserialize, Serialize};
 
-use super::{
-    DownloadJob, DownloadJobEvent, DownloadJobItemStatus, DownloadJobScope, DownloadJobStatus,
-};
+use super::{DownloadJob, DownloadJobEvent, DownloadJobItemStatus, DownloadJobScope, DownloadJobStatus};
 
 #[derive(Serialize, Deserialize)]
 struct LegacyArtist {
@@ -123,14 +122,48 @@ mod tests {
             "job_id":"job-1", "user_id":"user-1", "client_id":"client-1",
             "client_request_id":"request-1", "request_key":"request-key", "scope_key":"album:album-1",
             "scope":{"kind":"album","id":"album-1","track_ids":[]}, "status":"paused",
-            "created_at":1,"updated_at":2,"total_count":1,"ready_count":1,"completed_count":0,"failed_count":0,"event_cursor":7,
+            "created_at":1,"updated_at":2,"total_count":1,"ready_count":1,
+            "completed_count":0,"failed_count":0,"event_cursor":7,
             "items":[{"position":0,"track_id":"song-1","status":"paused","download_url":"/file/song-1",
                 "offline_metadata":{"schema_version":4,
-                    "track":{"id":"song-1","title":"Paper Moon","artist":"Mira Vale","album":"Riverlight","artist_id":"mira","album_id":"album-1","duration_ms":1000,"track_no":1,"disc_no":null,"genres":[],"liked":true,"in_playlists":true},
-                    "album":{"id":"album-1","artist_id":"mira","artist_ids":["mira"],"artist_name":"Mira Vale","artist_names":["Mira Vale"],"title":"Riverlight","year":2025,"genres":[],"track_count":1,"summary":null},
-                    "artist":{"id":"mira","name":"Mira Vale","genres":[],"album_count":1,"summary":null,"logo_ref":null,"banner_ref":null}},
+                    "track":{
+                        "id": "song-1",
+                        "title": "Paper Moon",
+                        "artist": "Mira Vale",
+                        "album": "Riverlight",
+                        "artist_id": "mira",
+                        "album_id": "album-1",
+                        "duration_ms": 1000,
+                        "track_no": 1,
+                        "disc_no": null,
+                        "genres": [],
+                        "liked": true,
+                        "in_playlists": true
+                    },
+                    "album":{
+                        "id": "album-1",
+                        "artist_id": "mira",
+                        "artist_ids": ["mira"],
+                        "artist_name": "Mira Vale",
+                        "artist_names": ["Mira Vale"],
+                        "title": "Riverlight",
+                        "year": 2025,
+                        "genres": [],
+                        "track_count": 1,
+                        "summary": null
+                    },
+                    "artist":{
+                        "id": "mira",
+                        "name": "Mira Vale",
+                        "genres": [],
+                        "album_count": 1,
+                        "summary": null,
+                        "logo_ref": null,
+                        "banner_ref": null
+                    }},
                 "byte_length":123,"content_type":"audio/flac","etag":"etag-1","sha256":"checksum","error":null}]
-        })).unwrap()
+        }))
+        .unwrap()
     }
 
     #[test]
@@ -155,13 +188,7 @@ mod tests {
         assert!(updated.starts_with(super::super::RECORD_JSON_PREFIX));
         let restored: DownloadJob = super::super::decode_value(&updated).unwrap();
         assert_eq!(
-            restored.items[0]
-                .offline_metadata
-                .as_ref()
-                .unwrap()
-                .track
-                .artist_credits[0]
-                .artist_id,
+            restored.items[0].offline_metadata.as_ref().unwrap().track.artist_credits[0].artist_id,
             "theo"
         );
         assert_eq!(restored.items[0].sha256.as_deref(), Some("checksum"));
@@ -181,12 +208,7 @@ mod tests {
         let restored: DownloadJobEvent = super::super::decode_value(&bytes).unwrap();
         assert_eq!(restored.cursor, 7);
         assert_eq!(
-            restored.job.as_ref().unwrap().items[0]
-                .offline_metadata
-                .as_ref()
-                .unwrap()
-                .album
-                .title,
+            restored.job.as_ref().unwrap().items[0].offline_metadata.as_ref().unwrap().album.title,
             "Riverlight"
         );
     }
