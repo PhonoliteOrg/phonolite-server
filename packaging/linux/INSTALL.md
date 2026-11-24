@@ -88,3 +88,10 @@ sudo systemctl start phonolite-server
 The release archive contains application files. Your existing configuration,
 accounts, databases, certificates and downloaded metadata remain in the state
 directory.
+
+Version 0.5.0 moves existing accounts and sessions into `auth.redb` beside
+`config.yaml` on first startup. Include `auth.redb` in state directory backups.
+Install and start 0.5.0 once when upgrading an installation that still stores
+authentication data in the catalogue database. Later releases will require this
+step. To roll back to a server that expects auth in the catalogue, restore the
+pre-upgrade state backup together with the old executable.

@@ -6,6 +6,7 @@ mod artist_artwork;
 mod artwork_cache;
 mod assets;
 mod auth;
+mod auth_database;
 mod catalogue_cache;
 mod config;
 mod download_files;
@@ -65,7 +66,6 @@ use tracing::{info, warn};
 use activity_store::ActivityStore;
 use admin::admin_router;
 use api::api_router;
-use auth::AuthStore;
 use config::{bind_target, config_path_from_env, load_or_create_config, resolve_music_roots, resolve_path};
 use download_jobs::DownloadJobStore;
 use metadata_events::MetadataEventBus;
@@ -194,9 +194,8 @@ async fn run(shutdown: shutdown::Shutdown) -> Result<(), Box<dyn std::error::Err
 
     library::recover_interrupted_metadata_attempts(&db)?;
     tls::harden_file(&index_path)?;
-    let auth = AuthStore::new(Arc::clone(&db), session_ttl);
-    auth.init_tables()
-        .map_err(|error| std::io::Error::new(std::io::ErrorKind::InvalidData, error.to_string()))?;
+    let auth_path = resolve_path(&config_path, "auth.redb");
+    let auth = auth_database::open(&auth_path, &db, session_ttl)?;
     let security = security::SecurityState::new(auth.opaque_setup()?);
     let enrolled = auth.has_any_user()?;
     if tls::activate_pending_rotation(&config, &config_path, || auth.clear_sessions().map_err(|error| error.to_string()))? {

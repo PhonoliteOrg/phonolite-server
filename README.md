@@ -104,6 +104,14 @@ systemctl status phonolite-server --no-pager
 Open **https://YOUR_SERVER_IP:3002/**. On a fresh installation, create your
 administrator account and configure your music folders.
 
+Back up the state directory before upgrading. On first startup, server 0.5.0
+moves authentication data from the catalogue database into `auth.redb` next to
+`config.yaml`. Existing accounts, credentials and sessions carry over.
+Keep `auth.redb` with your server state and TLS identity
+when backing up or restoring an installation. When upgrading from an installation
+with authentication data in the catalogue, start 0.5.0 once before installing a
+later release. The migration is scheduled for removal in the release after 0.5.0.
+
 In v0.2.0, older shared playlists and likes need a separate migration to appear
 in user accounts.
 

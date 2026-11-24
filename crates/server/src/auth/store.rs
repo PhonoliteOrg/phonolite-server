@@ -8,13 +8,17 @@ use sha2::{Digest, Sha256};
 
 use super::notifications;
 
-pub(super) const USERS_TABLE: TableDefinition<&str, &[u8]> = TableDefinition::new("auth_users_v1");
-pub(super) const SESSIONS_TABLE: TableDefinition<&str, &[u8]> = TableDefinition::new("auth_sessions_v1");
+pub(crate) const USERS_TABLE: TableDefinition<&str, &[u8]> = TableDefinition::new("auth_users_v1");
+pub(crate) const SESSIONS_TABLE: TableDefinition<&str, &[u8]> = TableDefinition::new("auth_sessions_v1");
 // Keep purpose metadata separate so existing serialized sessions remain readable.
-pub(super) const CONSOLE_SESSIONS_TABLE: TableDefinition<&str, &str> = TableDefinition::new("auth_console_sessions_v1");
-pub(super) const USER_ACTIVITY_TABLE: TableDefinition<&str, &[u8]> = TableDefinition::new("auth_user_activity_v1");
-const SECURITY_TABLE: TableDefinition<&str, &[u8]> = TableDefinition::new("auth_security_v1");
-pub(super) const OPAQUE_TABLE: TableDefinition<&str, &[u8]> = TableDefinition::new("auth_opaque_credentials_v1");
+pub(crate) const CONSOLE_SESSIONS_TABLE: TableDefinition<&str, &str> = TableDefinition::new("auth_console_sessions_v1");
+pub(crate) const USER_ACTIVITY_TABLE: TableDefinition<&str, &[u8]> = TableDefinition::new("auth_user_activity_v1");
+pub(crate) const SECURITY_TABLE: TableDefinition<&str, &[u8]> = TableDefinition::new("auth_security_v1");
+pub(crate) const OPAQUE_TABLE: TableDefinition<&str, &[u8]> = TableDefinition::new("auth_opaque_credentials_v1");
+
+pub(crate) fn is_unsupported_auth_table(name: &str) -> bool {
+    matches!(name, "users" | "sessions" | "security_v1" | "opaque_credentials_v1")
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -75,11 +79,7 @@ pub enum AuthError {
 impl std::fmt::Display for AuthError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            Self::IncompatibleSchema => write!(
-                f,
-                "unsupported authentication database; use a fresh index database \
-    and create new accounts (migration is not supported)"
-            ),
+            Self::IncompatibleSchema => write!(f, "unsupported authentication database format; restore a compatible security backup"),
             _ => write!(f, "{:?}", self),
         }
     }
@@ -89,7 +89,7 @@ impl std::error::Error for AuthError {}
 
 #[derive(Clone)]
 pub struct AuthStore {
-    pub(super) db: Arc<Database>,
+    pub(crate) db: Arc<Database>,
     pub(super) session_ttl: Duration,
     presence: crate::presence::SessionPresence,
     pub(super) access_changes: notifications::AccountNotifications,
@@ -214,7 +214,7 @@ impl AuthStore {
         if write_txn
             .list_tables()
             .map_err(db_error)?
-            .any(|table| matches!(table.name(), "users" | "sessions" | "security_v1" | "opaque_credentials_v1"))
+            .any(|table| is_unsupported_auth_table(table.name()))
         {
             return Err(AuthError::IncompatibleSchema);
         }
