@@ -1,5 +1,7 @@
 # Phonolite server
 
+For Rust development, see the [coding standards](RUST-STANDARDS.md) and the [workspace profile](PROJECT-PROFILE.md).
+
 The [account state sync protocol](docs/account-state-sync.md) documents saved shuffle presets, live statistics, session controls, catalogue changes, and independent playback seeds.
 
 The [account collection sync protocol](docs/account-collection-sync.md) describes
