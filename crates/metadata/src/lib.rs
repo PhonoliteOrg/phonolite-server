@@ -1,9 +1,9 @@
+mod adts;
+mod mp4;
+
 use std::fs::File;
 use std::io::{self, Read, Seek, SeekFrom};
 use std::path::Path;
-
-mod adts;
-mod mp4;
 
 use lofty::config::ParseOptions;
 use lofty::error::LoftyError;
@@ -82,10 +82,7 @@ pub fn read_tags(path: &Path) -> Result<TagInfo, MetadataError> {
     // choosing a reader or identifying the audio encoding.
     let probe = Probe::open(path)?.guess_file_type()?;
     let file_type = probe.file_type();
-    let read_cover_art = !matches!(
-        file_type,
-        Some(FileType::Mpeg | FileType::Flac | FileType::Aac)
-    );
+    let read_cover_art = !matches!(file_type, Some(FileType::Mpeg | FileType::Flac | FileType::Aac));
     // Lofty's ADTS bitrate pass searches inside compressed payloads and can
     // mistake their bytes for headers. Walk ADTS frame boundaries separately.
     let options = ParseOptions::new()
@@ -93,11 +90,7 @@ pub fn read_tags(path: &Path) -> Result<TagInfo, MetadataError> {
         .read_properties(file_type != Some(FileType::Aac));
     let (tagged_file, codec): (TaggedFile, _) = if file_type == Some(FileType::Wav) {
         let file = WavFile::read_from(&mut probe.into_inner(), options)?;
-        let codec = matches!(
-            file.properties().format(),
-            WavFormat::PCM | WavFormat::IEEE_FLOAT
-        )
-        .then_some(common::Codec::Pcm);
+        let codec = matches!(file.properties().format(), WavFormat::PCM | WavFormat::IEEE_FLOAT).then_some(common::Codec::Pcm);
         (file.into(), codec)
     } else if file_type == Some(FileType::Aiff) {
         let file = AiffFile::read_from(&mut probe.into_inner(), options)?;
@@ -147,10 +140,7 @@ pub fn read_tags(path: &Path) -> Result<TagInfo, MetadataError> {
         mp4::read_properties(path, &mut info)?;
     }
 
-    if let Some(tag) = tagged_file
-        .primary_tag()
-        .or_else(|| tagged_file.first_tag())
-    {
+    if let Some(tag) = tagged_file.primary_tag().or_else(|| tagged_file.first_tag()) {
         read_tag_fields(tag, &mut info);
     }
 
@@ -175,6 +165,7 @@ pub fn read_cover(path: &Path) -> Result<Option<CoverArt>, MetadataError> {
 
     let data = picture.data().to_vec();
     let mime = guess_mime(&data);
+
     Ok(Some(CoverArt { data, mime }))
 }
 
@@ -183,30 +174,21 @@ fn read_tag_fields(tag: &Tag, info: &mut TagInfo) {
     info.album = first_text(tag, &ItemKey::AlbumTitle);
     info.album_artist = artist_text(tag, &ItemKey::AlbumArtist);
     info.artist = artist_text(tag, &ItemKey::TrackArtist).or_else(|| info.album_artist.clone());
-    // ARTISTS and ALBUMARTISTS are explicit identity lists, commonly written by
-    // Picard. Keep ARTIST/ALBUMARTIST as the display credit when both are present.
-    info.artists = explicit_artist_values(tag, "ARTISTS");
-    info.artists_structured = !info.artists.is_empty();
-    if info.artists.is_empty() {
-        info.artists = artist_values(tag, &ItemKey::TrackArtist);
-        info.artists_structured = info.artists.len() > 1;
-    }
-    info.album_artists = explicit_artist_values(tag, "ALBUMARTISTS");
-    info.album_artists_structured = !info.album_artists.is_empty();
-    if info.album_artists.is_empty() {
-        info.album_artists = artist_values(tag, &ItemKey::AlbumArtist);
-        info.album_artists_structured = info.album_artists.len() > 1;
-    }
+    (info.artists, info.artists_structured) = read_artist_list(tag, "ARTISTS", &ItemKey::TrackArtist);
+    (info.album_artists, info.album_artists_structured) = read_artist_list(tag, "ALBUMARTISTS", &ItemKey::AlbumArtist);
     if info.album_artist.is_none() && !info.album_artists.is_empty() {
         info.album_artist = Some(info.album_artists.join("; "));
     }
+
     if info.artists.is_empty() {
         info.artists = info.album_artists.clone();
         info.artists_structured = info.album_artists_structured;
     }
+
     if info.artist.is_none() && !info.artists.is_empty() {
         info.artist = Some(info.artists.join("; "));
     }
+
     info.contributions.clear();
     for (key, role) in [
         (ItemKey::Composer, "composer"),
@@ -223,6 +205,7 @@ fn read_tag_fields(tag: &Tag, info: &mut TagInfo) {
             info.contributions.push(TagContribution { name, role });
         }
     }
+
     info.track_no = tag.get_strings(&ItemKey::TrackNumber).find_map(parse_u16);
     info.disc_no = tag.get_strings(&ItemKey::DiscNumber).find_map(parse_u16);
     // DATE in Vorbis, TDRC in ID3v2, and the MP4 date atom map to RecordingDate.
@@ -231,15 +214,12 @@ fn read_tag_fields(tag: &Tag, info: &mut TagInfo) {
         .find_map(|key| tag.get_strings(key).find_map(parse_year));
     for value in tag.get_strings(&ItemKey::Genre) {
         for genre in parse_genres(value) {
-            if !info
-                .genres
-                .iter()
-                .any(|existing| existing.eq_ignore_ascii_case(&genre))
-            {
+            if !info.genres.iter().any(|existing| existing.eq_ignore_ascii_case(&genre)) {
                 info.genres.push(genre);
             }
         }
     }
+
     info.summary = first_text(tag, &ItemKey::Comment);
 }
 
@@ -282,14 +262,12 @@ fn performer_credit(name: String) -> (String, String) {
             }
         }
     }
+
     (name, "performer".into())
 }
 
 fn first_text(tag: &Tag, key: &ItemKey) -> Option<String> {
-    tag.get_strings(key)
-        .map(str::trim)
-        .find(|value| !value.is_empty())
-        .map(str::to_owned)
+    tag.get_strings(key).map(str::trim).find(|value| !value.is_empty()).map(str::to_owned)
 }
 
 fn artist_text(tag: &Tag, key: &ItemKey) -> Option<String> {
@@ -299,20 +277,25 @@ fn artist_text(tag: &Tag, key: &ItemKey) -> Option<String> {
 
 fn artist_values(tag: &Tag, key: &ItemKey) -> Vec<String> {
     let mut values: Vec<String> = Vec::new();
-    for value in tag
-        .get_strings(key)
-        .flat_map(|value| value.split('\0'))
-        .map(str::trim)
-    {
-        if !value.is_empty()
-            && !values
-                .iter()
-                .any(|existing| existing.eq_ignore_ascii_case(value))
-        {
+    for value in tag.get_strings(key).flat_map(|value| value.split('\0')).map(str::trim) {
+        if !value.is_empty() && !values.iter().any(|existing| existing.eq_ignore_ascii_case(value)) {
             values.push(value.to_owned());
         }
     }
+
     values
+}
+
+/// An explicit identity list is structured even when it has only one artist.
+fn read_artist_list(tag: &Tag, list_key: &str, display_key: &ItemKey) -> (Vec<String>, bool) {
+    let identities = explicit_artist_values(tag, list_key);
+    if !identities.is_empty() {
+        return (identities, true);
+    }
+
+    let artists = artist_values(tag, display_key);
+    let structured = artists.len() > 1;
+    (artists, structured)
 }
 
 fn explicit_artist_values(tag: &Tag, key: &str) -> Vec<String> {
@@ -320,21 +303,15 @@ fn explicit_artist_values(tag: &Tag, key: &str) -> Vec<String> {
     for item in tag.items() {
         if matches!(item.key(), ItemKey::Unknown(name) if name.eq_ignore_ascii_case(key)) {
             if let lofty::tag::ItemValue::Text(value) = item.value() {
-                for name in value
-                    .split('\0')
-                    .map(str::trim)
-                    .filter(|name| !name.is_empty())
-                {
-                    if !names
-                        .iter()
-                        .any(|existing: &String| existing.eq_ignore_ascii_case(name))
-                    {
+                for name in value.split('\0').map(str::trim).filter(|name| !name.is_empty()) {
+                    if !names.iter().any(|existing: &String| existing.eq_ignore_ascii_case(name)) {
                         names.push(name.to_owned());
                     }
                 }
             }
         }
     }
+
     names
 }
 
@@ -346,11 +323,10 @@ fn parse_u16(text: &str) -> Option<u16> {
 fn parse_year(text: &str) -> Option<i32> {
     let text = text.trim();
     let year = text.get(..4)?;
-    if !year.bytes().all(|byte| byte.is_ascii_digit())
-        || text.as_bytes().get(4).is_some_and(u8::is_ascii_digit)
-    {
+    if !year.bytes().all(|byte| byte.is_ascii_digit()) || text.as_bytes().get(4).is_some_and(u8::is_ascii_digit) {
         return None;
     }
+
     year.parse().ok().filter(|year| *year > 0)
 }
 
@@ -362,14 +338,17 @@ fn parse_genres(text: &str) -> Vec<String> {
         if trimmed.is_empty() {
             continue;
         }
+
         out.push(trimmed.to_string());
     }
+
     if out.is_empty() {
         let trimmed = text.trim();
         if !trimmed.is_empty() {
             out.push(trimmed.to_string());
         }
     }
+
     out
 }
 
@@ -412,6 +391,7 @@ fn has_embedded_cover(path: &Path) -> io::Result<bool> {
         if has_picture {
             return Ok(true);
         }
+
         file.seek(SeekFrom::Start(tag_end))?;
     } else {
         file.seek(SeekFrom::Start(0))?;
@@ -443,19 +423,17 @@ fn id3v2_has_picture<R: Read + Seek>(reader: &mut R, header: &[u8; 10]) -> io::R
         if !read_exact_or_eof(reader, &mut ext_header)? {
             return Ok((false, full_tag_end));
         }
+
         let ext_size = if major == 4 {
             synchsafe_u32(&ext_header).unwrap_or(0)
         } else {
             u32::from_be_bytes(ext_header)
         } as u64;
-        let total_ext_size = if major == 4 {
-            ext_size
-        } else {
-            ext_size.saturating_add(4)
-        };
+        let total_ext_size = if major == 4 { ext_size } else { ext_size.saturating_add(4) };
         if total_ext_size < 4 || pos.saturating_add(total_ext_size) > tag_end {
             return Ok((false, full_tag_end));
         }
+
         reader.seek(SeekFrom::Current((total_ext_size - 4) as i64))?;
         pos += total_ext_size;
     }
@@ -463,51 +441,54 @@ fn id3v2_has_picture<R: Read + Seek>(reader: &mut R, header: &[u8; 10]) -> io::R
     while pos < tag_end {
         if major == 2 {
             let mut frame_header = [0u8; 6];
-            if pos + frame_header.len() as u64 > tag_end
-                || !read_exact_or_eof(reader, &mut frame_header)?
-            {
+            if pos + frame_header.len() as u64 > tag_end || !read_exact_or_eof(reader, &mut frame_header)? {
                 break;
             }
+
             pos += frame_header.len() as u64;
+
             if frame_header.iter().all(|byte| *byte == 0) {
                 break;
             }
+
             let frame_size = u24(&frame_header[3..6]) as u64;
+
             if &frame_header[..3] == b"PIC" {
                 return Ok((true, full_tag_end));
             }
+
             if frame_size == 0 || pos.saturating_add(frame_size) > tag_end {
                 break;
             }
+
             reader.seek(SeekFrom::Current(frame_size as i64))?;
             pos += frame_size;
         } else {
             let mut frame_header = [0u8; 10];
-            if pos + frame_header.len() as u64 > tag_end
-                || !read_exact_or_eof(reader, &mut frame_header)?
-            {
+            if pos + frame_header.len() as u64 > tag_end || !read_exact_or_eof(reader, &mut frame_header)? {
                 break;
             }
+
             pos += frame_header.len() as u64;
+
             if frame_header.iter().all(|byte| *byte == 0) {
                 break;
             }
+
             let frame_size = if major == 4 {
                 synchsafe_u32(&frame_header[4..8]).unwrap_or(0)
             } else {
-                u32::from_be_bytes([
-                    frame_header[4],
-                    frame_header[5],
-                    frame_header[6],
-                    frame_header[7],
-                ])
+                u32::from_be_bytes([frame_header[4], frame_header[5], frame_header[6], frame_header[7]])
             } as u64;
+
             if &frame_header[..4] == b"APIC" {
                 return Ok((true, full_tag_end));
             }
+
             if frame_size == 0 || pos.saturating_add(frame_size) > tag_end {
                 break;
             }
+
             reader.seek(SeekFrom::Current(frame_size as i64))?;
             pos += frame_size;
         }
@@ -524,13 +505,17 @@ fn flac_has_picture_block<R: Read + Seek>(reader: &mut R) -> io::Result<bool> {
             Err(err) if err.kind() == io::ErrorKind::UnexpectedEof => return Ok(false),
             Err(err) => return Err(err),
         }
+
         let is_last = header[0] & 0x80 != 0;
         let block_type = header[0] & 0x7f;
         let block_len = u24(&header[1..4]) as u64;
+
         if block_type == 6 {
             return Ok(true);
         }
+
         reader.seek(SeekFrom::Current(block_len as i64))?;
+
         if is_last {
             return Ok(false);
         }
@@ -549,12 +534,8 @@ fn synchsafe_u32(bytes: &[u8]) -> Option<u32> {
     if bytes.len() != 4 || bytes.iter().any(|byte| byte & 0x80 != 0) {
         return None;
     }
-    Some(
-        (u32::from(bytes[0]) << 21)
-            | (u32::from(bytes[1]) << 14)
-            | (u32::from(bytes[2]) << 7)
-            | u32::from(bytes[3]),
-    )
+
+    Some((u32::from(bytes[0]) << 21) | (u32::from(bytes[1]) << 14) | (u32::from(bytes[2]) << 7) | u32::from(bytes[3]))
 }
 
 fn u24(bytes: &[u8]) -> u32 {
@@ -563,16 +544,15 @@ fn u24(bytes: &[u8]) -> u32 {
 
 #[cfg(test)]
 mod tests {
-    use super::{
-        has_embedded_cover, parse_genres, parse_year, pick_tag_picture, read_cover,
-        read_tag_fields, read_tags, synchsafe_u32, TagInfo,
-    };
-    use lofty::ogg::VorbisComments;
-    use lofty::picture::{Picture, PictureType};
-    use lofty::tag::{ItemKey, ItemValue, Tag, TagExt, TagItem, TagType};
     use std::fs;
     use std::path::PathBuf;
     use std::time::{SystemTime, UNIX_EPOCH};
+
+    use lofty::ogg::VorbisComments;
+    use lofty::picture::{Picture, PictureType};
+    use lofty::tag::{ItemKey, ItemValue, Tag, TagExt, TagItem, TagType};
+
+    use super::{has_embedded_cover, parse_genres, parse_year, pick_tag_picture, read_cover, read_tag_fields, read_tags, synchsafe_u32, TagInfo};
 
     fn format_fixture(name: &str) -> PathBuf {
         PathBuf::from(env!("CARGO_MANIFEST_DIR"))
@@ -583,6 +563,7 @@ mod tests {
     #[test]
     fn reads_actual_codec_and_audio_properties_for_all_music_formats() {
         use common::Codec;
+
         for (name, expected) in [
             ("aac.m4a", Codec::Aac),
             ("aac.mp4", Codec::Aac),
@@ -598,16 +579,11 @@ mod tests {
             ("tone.aif", Codec::Pcm),
             ("tone.aiff", Codec::Pcm),
         ] {
-            let tags =
-                read_tags(&format_fixture(name)).unwrap_or_else(|err| panic!("{name}: {err:?}"));
+            let tags = read_tags(&format_fixture(name)).unwrap_or_else(|err| panic!("{name}: {err:?}"));
             assert_eq!(tags.codec, Some(expected), "{name}");
             assert_eq!(tags.sample_rate, Some(48_000), "{name}");
             assert_eq!(tags.channels, Some(2), "{name}");
-            assert!(
-                (350..=500).contains(&tags.duration_ms.unwrap()),
-                "{name}: {:?}",
-                tags.duration_ms
-            );
+            assert!((350..=500).contains(&tags.duration_ms.unwrap()), "{name}: {:?}", tags.duration_ms);
             assert!(tags.bitrate.is_some_and(|bitrate| bitrate > 0), "{name}");
             if name != "tone.aac" {
                 assert_eq!(tags.title.as_deref(), Some("Format tone"), "{name}");
@@ -693,23 +669,16 @@ mod tests {
             parse_genres("Rock \u{2022} Alternative Rock \u{00E2}\u{20AC}\u{00A2} Industrial Rock"),
             vec!["Rock", "Alternative Rock", "Industrial Rock"]
         );
-        assert_eq!(
-            parse_genres("Metal \u{00C2}\u{20AC}\u{00A2} Nu Metal"),
-            vec!["Metal", "Nu Metal"]
-        );
+        assert_eq!(parse_genres("Metal \u{00C2}\u{20AC}\u{00A2} Nu Metal"), vec!["Metal", "Nu Metal"]);
     }
 
     #[test]
     fn blank_text_tags_do_not_suppress_artist_and_filename_fallbacks() {
         let mut tag = Tag::new(TagType::VorbisComments);
-        for key in [
-            ItemKey::TrackTitle,
-            ItemKey::AlbumTitle,
-            ItemKey::TrackArtist,
-            ItemKey::Comment,
-        ] {
+        for key in [ItemKey::TrackTitle, ItemKey::AlbumTitle, ItemKey::TrackArtist, ItemKey::Comment] {
             tag.insert_text(key, "  \t ".into());
         }
+
         tag.insert_text(ItemKey::AlbumArtist, "  Janine Jansen  ".into());
         let mut info = TagInfo::default();
         read_tag_fields(&tag, &mut info);
@@ -738,13 +707,11 @@ mod tests {
         ] {
             comments.push(key.into(), value.into());
         }
+
         let mut info = TagInfo::default();
         read_tag_fields(&Tag::from(comments), &mut info);
 
-        assert_eq!(
-            info.artist.as_deref(),
-            Some("Janine Jansen; Chamber Orchestra")
-        );
+        assert_eq!(info.artist.as_deref(), Some("Janine Jansen; Chamber Orchestra"));
         assert_eq!(info.album_artist, info.artist);
         assert_eq!(info.artists, ["Janine Jansen", "Chamber Orchestra"]);
         assert_eq!(info.album_artists, info.artists);
@@ -769,6 +736,7 @@ mod tests {
         ] {
             comments.push(key.into(), value.into());
         }
+
         let mut info = TagInfo::default();
         read_tag_fields(&Tag::from(comments), &mut info);
         assert_eq!(info.artist.as_deref(), Some("Mara & Theo feat. Guest"));
@@ -848,15 +816,7 @@ mod tests {
         read_tag_fields(&tag, &mut info);
         assert_eq!(info.year, Some(2005));
 
-        for invalid in [
-            " ",
-            "0",
-            "99",
-            "0000",
-            "12345",
-            "unknown 2005",
-            "05/29/2005",
-        ] {
+        for invalid in [" ", "0", "99", "0000", "12345", "unknown 2005", "05/29/2005"] {
             tag.insert_text(ItemKey::Year, invalid.into());
             read_tag_fields(&tag, &mut info);
             assert_eq!(info.year, Some(2010), "invalid year: {invalid}");
@@ -867,15 +827,7 @@ mod tests {
     fn rejects_malformed_years_and_accepts_iso_dates() {
         assert_eq!(parse_year(" 2005-08-29 "), Some(2005));
         assert_eq!(parse_year("2005"), Some(2005));
-        for invalid in [
-            "",
-            "200",
-            "0000",
-            "20050",
-            "unknown 2005",
-            "05/29/2005",
-            "\u{00E9}2005",
-        ] {
+        for invalid in ["", "200", "0000", "20050", "unknown 2005", "05/29/2005", "\u{00E9}2005"] {
             assert_eq!(parse_year(invalid), None, "invalid year: {invalid}");
         }
     }
@@ -890,14 +842,8 @@ mod tests {
         assert_eq!(info.track_no, None);
         assert_eq!(info.disc_no, None);
 
-        tag.push(TagItem::new(
-            ItemKey::TrackNumber,
-            ItemValue::Text(" 3/10 ".into()),
-        ));
-        tag.push(TagItem::new(
-            ItemKey::DiscNumber,
-            ItemValue::Text("2/2".into()),
-        ));
+        tag.push(TagItem::new(ItemKey::TrackNumber, ItemValue::Text(" 3/10 ".into())));
+        tag.push(TagItem::new(ItemKey::DiscNumber, ItemValue::Text("2/2".into())));
         read_tag_fields(&tag, &mut info);
         assert_eq!(info.track_no, Some(3));
         assert_eq!(info.disc_no, Some(2));
@@ -929,10 +875,7 @@ mod tests {
     }
 
     fn temp_path(name: &str) -> PathBuf {
-        let nonce = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .unwrap()
-            .as_nanos();
+        let nonce = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos();
         std::env::temp_dir().join(format!("phonolite-metadata-{nonce}-{name}"))
     }
 }

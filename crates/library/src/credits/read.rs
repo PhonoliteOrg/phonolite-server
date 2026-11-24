@@ -1,5 +1,6 @@
 //! One snapshot's lazily opened credit and metadata tables. Request owners can
 //! share decoded rows without retaining catalogue state beyond their read.
+
 use std::collections::HashMap;
 
 use common::{Album, Artist, ArtistCredits, Track};
@@ -7,10 +8,7 @@ use redb::{ReadOnlyTable, ReadTransaction, ReadableTable, TableDefinition, Table
 use serde::de::DeserializeOwned;
 
 use super::{presented_credits, source_credits, DISPLAY_CREDIT_RESOLUTIONS};
-use crate::storage::{
-    decode_value, ALBUMS_TABLE, ALBUM_CREDITS_TABLE, ARTISTS_TABLE, TRACKS_TABLE,
-    TRACK_CREDITS_TABLE,
-};
+use crate::storage::{decode_value, ALBUMS_TABLE, ALBUM_CREDITS_TABLE, ARTISTS_TABLE, TRACKS_TABLE, TRACK_CREDITS_TABLE};
 use crate::LibraryError;
 
 struct LazyTable<'txn, 'db> {
@@ -26,11 +24,7 @@ struct LazyTable<'txn, 'db> {
 }
 
 impl<'txn, 'db> LazyTable<'txn, 'db> {
-    fn new(
-        read: &'txn ReadTransaction<'db>,
-        definition: TableDefinition<'static, &'static str, &'static [u8]>,
-        optional: bool,
-    ) -> Self {
+    fn new(read: &'txn ReadTransaction<'db>, definition: TableDefinition<'static, &'static str, &'static [u8]>, optional: bool) -> Self {
         Self {
             read,
             definition,
@@ -50,6 +44,7 @@ impl<'txn, 'db> LazyTable<'txn, 'db> {
             {
                 self.opens += 1;
             }
+
             self.table = match self.read.open_table(self.definition) {
                 Ok(table) => Some(table),
                 Err(TableError::TableDoesNotExist(_)) if self.optional => None,
@@ -57,6 +52,7 @@ impl<'txn, 'db> LazyTable<'txn, 'db> {
             };
             self.opened = true;
         }
+
         Ok(())
     }
 
@@ -68,10 +64,12 @@ impl<'txn, 'db> LazyTable<'txn, 'db> {
         let Some(value) = table.get(id)? else {
             return Ok(None);
         };
+
         #[cfg(test)]
         {
             self.decodes += 1;
         }
+
         decode_value(value.value()).map(Some)
     }
 }
@@ -155,6 +153,7 @@ impl<'txn, 'db> CreditReader<'txn, 'db> {
             let artist = self.artist_rows.get::<Artist>(id)?;
             self.artists.insert(id.to_owned(), artist.map(Into::into));
         }
+
         Ok(self.artists.get(id).and_then(Option::as_ref))
     }
 
@@ -163,14 +162,15 @@ impl<'txn, 'db> CreditReader<'txn, 'db> {
             let album = self.album_rows.get::<Album>(id)?;
             self.albums.insert(id.to_owned(), album.map(Into::into));
         }
+
         Ok(self.albums.get(id).and_then(Option::as_ref))
     }
 
     fn resolution(&mut self, key: &str) -> Result<Option<ArtistCredits>, LibraryError> {
         if !self.resolutions.contains_key(key) {
-            self.resolutions
-                .insert(key.to_owned(), self.resolution_rows.get(key)?);
+            self.resolutions.insert(key.to_owned(), self.resolution_rows.get(key)?);
         }
+
         Ok(self.resolutions.get(key).cloned().flatten())
     }
 
@@ -178,8 +178,10 @@ impl<'txn, 'db> CreditReader<'txn, 'db> {
         if let Some(credits) = self.album_credits.get(id) {
             return Ok(credits.clone());
         }
+
         let credits = self.load_album_credits(id)?;
         self.album_credits.insert(id.to_owned(), credits.clone());
+
         Ok(credits)
     }
 
@@ -195,14 +197,17 @@ impl<'txn, 'db> CreditReader<'txn, 'db> {
                     names.push(artist.name.clone());
                 }
             }
+
             let mut credits = source_credits(&names.join(", "), &names, "album_artist", "legacy");
             for (credit, artist_id) in credits.credits.iter_mut().zip(artist_ids) {
                 credit.artist_id = artist_id;
             }
+
             credits
         } else {
             ArtistCredits::default()
         };
+
         Ok(credits)
     }
 
@@ -210,8 +215,10 @@ impl<'txn, 'db> CreditReader<'txn, 'db> {
         if let Some(credits) = self.track_credits.get(id) {
             return Ok(credits.clone());
         }
+
         let credits = self.load_track_credits(id)?;
         self.track_credits.insert(id.to_owned(), credits.clone());
+
         Ok(credits)
     }
 
@@ -219,19 +226,17 @@ impl<'txn, 'db> CreditReader<'txn, 'db> {
         let credits = if let Some(credits) = self.track_credit_rows.get(id)? {
             presented_credits(credits, |key| self.resolution(key))?
         } else if let Some(track) = self.track_rows.get::<Track>(id)? {
-            let name = self
-                .artist(&track.artist_id)?
-                .map(|artist| artist.name.clone())
-                .unwrap_or_default();
-            let mut credits =
-                source_credits(&name, std::slice::from_ref(&name), "track_artist", "legacy");
+            let name = self.artist(&track.artist_id)?.map(|artist| artist.name.clone()).unwrap_or_default();
+            let mut credits = source_credits(&name, std::slice::from_ref(&name), "track_artist", "legacy");
             if let Some(credit) = credits.credits.first_mut() {
                 credit.artist_id = track.artist_id;
             }
+
             credits
         } else {
             ArtistCredits::default()
         };
+
         Ok(credits)
     }
 

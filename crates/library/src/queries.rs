@@ -1,16 +1,20 @@
 //! Read-only catalog capabilities. Cursor and search ordering follow storage keys.
+
 use std::collections::{HashMap, HashSet};
 
 use common::{Album, Artist, SeekIndex, Track};
 use redb::{ReadableTable, TableError};
 
 use crate::storage::{
-    decode_value, prefix_key, read_stats, split_key_last, ALBUMS_BY_NAME_TABLE, ALBUMS_TABLE,
-    ALBUM_TRACKS_TABLE, ARTISTS_BY_NAME_TABLE, ARTISTS_TABLE, ARTIST_ALBUMS_TABLE, SEEK_TABLE,
-    TAG_ERRORS_TABLE, TAG_ERROR_FILES_TABLE, TRACKS_BY_NAME_TABLE, TRACKS_TABLE,
+    decode_value, prefix_key, read_stats, split_key_last, ALBUMS_BY_NAME_TABLE, ALBUMS_TABLE, ALBUM_TRACKS_TABLE, ARTISTS_BY_NAME_TABLE,
+    ARTISTS_TABLE, ARTIST_ALBUMS_TABLE, SEEK_TABLE, TAG_ERRORS_TABLE, TAG_ERROR_FILES_TABLE, TRACKS_BY_NAME_TABLE, TRACKS_TABLE,
     TRACK_EMBEDDED_COVER_TABLE,
 };
 use crate::{Library, LibraryError, LibraryStats, TagErrorFile, TagErrorInfo};
+
+fn browse_query(search: Option<&str>) -> Option<String> {
+    search.map(str::trim).filter(|value| !value.is_empty()).map(str::to_lowercase)
+}
 
 impl Library {
     /// Catalog IDs in key order, without decoding track metadata. Useful for
@@ -25,6 +29,7 @@ impl Library {
             let (id, _) = entry?;
             ids.push(id.value().to_owned());
         }
+
         Ok(ids)
     }
 
@@ -41,6 +46,7 @@ impl Library {
                 tracks.push(decode_value(value.value())?);
             }
         }
+
         Ok(tracks)
     }
 
@@ -52,12 +58,14 @@ impl Library {
         if ids.is_empty() {
             return Vec::new();
         }
+
         let Ok(read) = self.db.begin_read() else {
             return Vec::new();
         };
         let Ok(table) = read.open_table(TRACKS_TABLE) else {
             return Vec::new();
         };
+
         let mut tracks = Vec::with_capacity(ids.len());
         for id in ids {
             if let Ok(Some(value)) = table.get(id.as_str()) {
@@ -66,6 +74,7 @@ impl Library {
                 }
             }
         }
+
         tracks
     }
 
@@ -74,11 +83,7 @@ impl Library {
         read_stats(&self.db)
     }
 
-    pub fn page_albums(
-        &self,
-        cursor: &mut Option<String>,
-        limit: usize,
-    ) -> Result<(Vec<Album>, usize), LibraryError> {
+    pub fn page_albums(&self, cursor: &mut Option<String>, limit: usize) -> Result<(Vec<Album>, usize), LibraryError> {
         self.check_read_cancelled()?;
         let read = self.db.begin_read()?;
         let names = read.open_table(ALBUMS_BY_NAME_TABLE)?;
@@ -92,23 +97,23 @@ impl Library {
             if cursor.is_some() && key.value() == start {
                 continue;
             }
+
             if items.len() >= limit {
                 break;
             }
+
             let (_, id) = split_key_last(key.value())?;
             if let Some(value) = values.get(id)? {
                 items.push(decode_value(value.value())?);
             }
+
             *cursor = Some(key.value().to_owned());
         }
+
         Ok((items, total))
     }
 
-    pub fn page_artists(
-        &self,
-        cursor: &mut Option<String>,
-        limit: usize,
-    ) -> Result<(Vec<Artist>, usize), LibraryError> {
+    pub fn page_artists(&self, cursor: &mut Option<String>, limit: usize) -> Result<(Vec<Artist>, usize), LibraryError> {
         self.check_read_cancelled()?;
         let read = self.db.begin_read()?;
         let names = read.open_table(ARTISTS_BY_NAME_TABLE)?;
@@ -122,23 +127,23 @@ impl Library {
             if cursor.is_some() && key.value() == start {
                 continue;
             }
+
             if items.len() >= limit {
                 break;
             }
+
             let (_, id) = split_key_last(key.value())?;
             if let Some(value) = values.get(id)? {
                 items.push(decode_value(value.value())?);
             }
+
             *cursor = Some(key.value().to_owned());
         }
+
         Ok((items, total))
     }
 
-    pub fn page_tracks(
-        &self,
-        cursor: &mut Option<String>,
-        limit: usize,
-    ) -> Result<(Vec<Track>, usize), LibraryError> {
+    pub fn page_tracks(&self, cursor: &mut Option<String>, limit: usize) -> Result<(Vec<Track>, usize), LibraryError> {
         self.check_read_cancelled()?;
         let read = self.db.begin_read()?;
         let names = read.open_table(TRACKS_BY_NAME_TABLE)?;
@@ -152,24 +157,23 @@ impl Library {
             if cursor.is_some() && key.value() == start {
                 continue;
             }
+
             if items.len() >= limit {
                 break;
             }
+
             let (_, id) = split_key_last(key.value())?;
             if let Some(value) = values.get(id)? {
                 items.push(decode_value(value.value())?);
             }
+
             *cursor = Some(key.value().to_owned());
         }
+
         Ok((items, total))
     }
 
-    pub fn list_artists(
-        &self,
-        search: Option<&str>,
-        limit: usize,
-        offset: usize,
-    ) -> Result<(Vec<Artist>, usize), LibraryError> {
+    pub fn list_artists(&self, search: Option<&str>, limit: usize, offset: usize) -> Result<(Vec<Artist>, usize), LibraryError> {
         self.list_artists_matching(search, limit, offset, None)
     }
 
@@ -180,10 +184,7 @@ impl Library {
         offset: usize,
         eligible: Option<&HashSet<String>>,
     ) -> Result<(Vec<Artist>, usize), LibraryError> {
-        let search = search
-            .map(|value| value.trim())
-            .filter(|value| !value.is_empty())
-            .map(|value| value.to_lowercase());
+        let search = browse_query(search);
 
         let read_txn = self.db.begin_read()?;
         let name_table = read_txn.open_table(ARTISTS_BY_NAME_TABLE)?;
@@ -201,27 +202,27 @@ impl Library {
             if eligible.is_some_and(|ids| !ids.contains(artist_id)) {
                 continue;
             }
+
             if let Some(search) = &search {
                 if !name_lower.contains(search) {
                     continue;
                 }
             }
+
             let prefix = prefix_key(artist_id);
             let mut end = prefix.clone();
             end.push('\u{10ffff}');
-            if artist_album_table
-                .range(prefix.as_str()..end.as_str())?
-                .next()
-                .transpose()?
-                .is_none()
-            {
+
+            if artist_album_table.range(prefix.as_str()..end.as_str())?.next().transpose()?.is_none() {
                 continue;
             }
 
             total += 1;
+
             if total <= offset {
                 continue;
             }
+
             if items.len() >= limit {
                 continue;
             }
@@ -242,13 +243,11 @@ impl Library {
             Some(value) => Some(decode_value(value.value())?),
             None => None,
         };
+
         Ok(artist)
     }
 
-    pub fn artist_name_map(
-        &self,
-        artist_ids: &HashSet<String>,
-    ) -> Result<HashMap<String, String>, LibraryError> {
+    pub fn artist_name_map(&self, artist_ids: &HashSet<String>) -> Result<HashMap<String, String>, LibraryError> {
         let read_txn = self.db.begin_read()?;
         let artist_table = read_txn.open_table(ARTISTS_TABLE)?;
         let mut names = HashMap::with_capacity(artist_ids.len());
@@ -259,13 +258,11 @@ impl Library {
                 names.insert(artist_id.clone(), artist.name);
             }
         }
+
         Ok(names)
     }
 
-    pub fn artist_album_counts(
-        &self,
-        artist_ids: &[String],
-    ) -> Result<HashMap<String, usize>, LibraryError> {
+    pub fn artist_album_counts(&self, artist_ids: &[String]) -> Result<HashMap<String, usize>, LibraryError> {
         let read_txn = self.db.begin_read()?;
         let artist_album_table = read_txn.open_table(ARTIST_ALBUMS_TABLE)?;
         let mut counts = HashMap::with_capacity(artist_ids.len());
@@ -281,6 +278,7 @@ impl Library {
                 entry?;
                 count += 1;
             }
+
             counts.insert(artist_id.clone(), count);
         }
 
@@ -311,10 +309,7 @@ impl Library {
         Ok(albums)
     }
 
-    pub fn album_track_counts(
-        &self,
-        album_ids: &[String],
-    ) -> Result<HashMap<String, usize>, LibraryError> {
+    pub fn album_track_counts(&self, album_ids: &[String]) -> Result<HashMap<String, usize>, LibraryError> {
         let read_txn = self.db.begin_read()?;
         let album_track_table = read_txn.open_table(ALBUM_TRACKS_TABLE)?;
         let mut counts = HashMap::with_capacity(album_ids.len());
@@ -330,40 +325,47 @@ impl Library {
                 entry?;
                 count += 1;
             }
+
             counts.insert(album_id.clone(), count);
         }
 
         Ok(counts)
     }
 
-    pub fn list_albums(
+    pub fn list_albums(&self, search: Option<&str>, limit: usize, offset: usize) -> Result<(Vec<Album>, usize), LibraryError> {
+        self.list_indexed_page(ALBUMS_BY_NAME_TABLE, ALBUMS_TABLE, search, limit, offset)
+    }
+
+    pub fn list_tracks(&self, search: Option<&str>, limit: usize, offset: usize) -> Result<(Vec<Track>, usize), LibraryError> {
+        self.list_indexed_page(TRACKS_BY_NAME_TABLE, TRACKS_TABLE, search, limit, offset)
+    }
+
+    fn list_indexed_page<T: serde::de::DeserializeOwned>(
         &self,
+        index: redb::TableDefinition<&str, &[u8]>,
+        records: redb::TableDefinition<&str, &[u8]>,
         search: Option<&str>,
         limit: usize,
         offset: usize,
-    ) -> Result<(Vec<Album>, usize), LibraryError> {
-        let search = search
-            .map(|value| value.trim())
-            .filter(|value| !value.is_empty())
-            .map(|value| value.to_lowercase());
-
+    ) -> Result<(Vec<T>, usize), LibraryError> {
         let read_txn = self.db.begin_read()?;
-        let name_table = read_txn.open_table(ALBUMS_BY_NAME_TABLE)?;
-        let album_table = read_txn.open_table(ALBUMS_TABLE)?;
+        let name_table = read_txn.open_table(index)?;
+        let record_table = read_txn.open_table(records)?;
 
-        if search.is_none() {
+        let Some(query) = browse_query(search) else {
             let total = name_table.len()? as usize;
             let mut items = Vec::new();
             for entry in name_table.iter()?.skip(offset).take(limit) {
                 self.check_read_cancelled()?;
                 let (key, _) = entry?;
                 let (_, id) = split_key_last(key.value())?;
-                if let Some(value) = album_table.get(id)? {
-                    items.push(decode_value::<Album>(value.value())?);
+                if let Some(value) = record_table.get(id)? {
+                    items.push(decode_value(value.value())?);
                 }
             }
+
             return Ok((items, total));
-        }
+        };
 
         let mut total = 0usize;
         let mut items = Vec::new();
@@ -372,95 +374,27 @@ impl Library {
             self.check_read_cancelled()?;
             let entry = entry?;
             let key = entry.0.value();
-            let (_, album_id) = split_key_last(key)?;
-            if let Some(search) = &search {
-                if !key.contains(search) {
-                    continue;
-                }
+            let (_, id) = split_key_last(key)?;
+
+            if !key.contains(&query) {
+                continue;
             }
 
             total += 1;
-            if total <= offset {
-                continue;
-            }
-            if items.len() >= limit {
+
+            if total <= offset || items.len() >= limit {
                 continue;
             }
 
-            if let Some(value) = album_table.get(album_id)? {
-                let album: Album = decode_value(value.value())?;
-                items.push(album);
+            if let Some(value) = record_table.get(id)? {
+                items.push(decode_value(value.value())?);
             }
         }
 
         Ok((items, total))
     }
 
-    pub fn list_tracks(
-        &self,
-        search: Option<&str>,
-        limit: usize,
-        offset: usize,
-    ) -> Result<(Vec<Track>, usize), LibraryError> {
-        let search = search
-            .map(|value| value.trim())
-            .filter(|value| !value.is_empty())
-            .map(|value| value.to_lowercase());
-
-        let read_txn = self.db.begin_read()?;
-        let name_table = read_txn.open_table(TRACKS_BY_NAME_TABLE)?;
-        let track_table = read_txn.open_table(TRACKS_TABLE)?;
-
-        if search.is_none() {
-            let total = name_table.len()? as usize;
-            let mut items = Vec::new();
-            for entry in name_table.iter()?.skip(offset).take(limit) {
-                self.check_read_cancelled()?;
-                let (key, _) = entry?;
-                let (_, id) = split_key_last(key.value())?;
-                if let Some(value) = track_table.get(id)? {
-                    items.push(decode_value::<Track>(value.value())?);
-                }
-            }
-            return Ok((items, total));
-        }
-
-        let mut total = 0usize;
-        let mut items = Vec::new();
-
-        for entry in name_table.iter()? {
-            self.check_read_cancelled()?;
-            let entry = entry?;
-            let key = entry.0.value();
-            let (_, track_id) = split_key_last(key)?;
-            if let Some(search) = &search {
-                if !key.contains(search) {
-                    continue;
-                }
-            }
-
-            total += 1;
-            if total <= offset {
-                continue;
-            }
-            if items.len() >= limit {
-                continue;
-            }
-
-            if let Some(value) = track_table.get(track_id)? {
-                let track: Track = decode_value(value.value())?;
-                items.push(track);
-            }
-        }
-
-        Ok((items, total))
-    }
-
-    pub fn list_tag_errors(
-        &self,
-        limit: usize,
-        offset: usize,
-    ) -> Result<(Vec<TagErrorInfo>, usize), LibraryError> {
+    pub fn list_tag_errors(&self, limit: usize, offset: usize) -> Result<(Vec<TagErrorInfo>, usize), LibraryError> {
         let read_txn = self.db.begin_read()?;
         let table = match read_txn.open_table(TAG_ERRORS_TABLE) {
             Ok(table) => table,
@@ -474,12 +408,15 @@ impl Library {
             self.check_read_cancelled()?;
             let entry = entry?;
             total += 1;
+
             if total <= offset {
                 continue;
             }
+
             if items.len() >= limit {
                 continue;
             }
+
             let info: TagErrorInfo = decode_value(entry.1.value())?;
             items.push(info);
         }
@@ -495,18 +432,12 @@ impl Library {
             Err(TableError::TableDoesNotExist(_)) => return Ok(None),
             Err(err) => return Err(err.into()),
         };
-        let item = table
-            .get(id)?
-            .map(|value| decode_value(value.value()))
-            .transpose();
+
+        let item = table.get(id)?.map(|value| decode_value(value.value())).transpose();
         item
     }
 
-    pub fn list_tag_error_files(
-        &self,
-        limit: usize,
-        offset: usize,
-    ) -> Result<(Vec<TagErrorFile>, usize), LibraryError> {
+    pub fn list_tag_error_files(&self, limit: usize, offset: usize) -> Result<(Vec<TagErrorFile>, usize), LibraryError> {
         let read_txn = self.db.begin_read()?;
         let table = match read_txn.open_table(TAG_ERROR_FILES_TABLE) {
             Ok(table) => table,
@@ -520,12 +451,15 @@ impl Library {
             self.check_read_cancelled()?;
             let entry = entry?;
             total += 1;
+
             if total <= offset {
                 continue;
             }
+
             if items.len() >= limit {
                 continue;
             }
+
             let info: TagErrorFile = decode_value(entry.1.value())?;
             items.push(info);
         }
@@ -540,13 +474,11 @@ impl Library {
             Some(value) => Some(decode_value(value.value())?),
             None => None,
         };
+
         Ok(album)
     }
 
-    pub fn album_title_map(
-        &self,
-        album_ids: &HashSet<String>,
-    ) -> Result<HashMap<String, String>, LibraryError> {
+    pub fn album_title_map(&self, album_ids: &HashSet<String>) -> Result<HashMap<String, String>, LibraryError> {
         let read_txn = self.db.begin_read()?;
         let album_table = read_txn.open_table(ALBUMS_TABLE)?;
         let mut titles = HashMap::with_capacity(album_ids.len());
@@ -557,6 +489,7 @@ impl Library {
                 titles.insert(album_id.clone(), album.title);
             }
         }
+
         Ok(titles)
     }
 
@@ -591,6 +524,7 @@ impl Library {
             Some(value) => Some(decode_value(value.value())?),
             None => None,
         };
+
         Ok(track)
     }
 
@@ -601,6 +535,7 @@ impl Library {
             Some(value) => Some(decode_value(value.value())?),
             None => None,
         };
+
         Ok(seek)
     }
 
@@ -611,6 +546,7 @@ impl Library {
             Some(value) => value.value().first().copied().unwrap_or(0) != 0,
             None => false,
         };
+
         Ok(has_cover)
     }
 }

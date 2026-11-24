@@ -1,10 +1,12 @@
 //! Pure metadata cleanup shared by local catalog assembly and external enrichment.
+
 use std::collections::HashSet;
 
 pub(super) fn merge_genres(target: &mut Vec<String>, incoming: &[String]) {
     if target.is_empty() && incoming.is_empty() {
         return;
     }
+
     let mut merged = Vec::new();
     let mut seen = HashSet::new();
     for genre in target.iter().chain(incoming.iter()) {
@@ -16,12 +18,14 @@ pub(super) fn merge_genres(target: &mut Vec<String>, incoming: &[String]) {
             if trimmed.is_empty() {
                 continue;
             }
+
             let key = normalize_genre_key(&trimmed);
             if seen.insert(key) {
                 merged.push(trimmed);
             }
         }
     }
+
     *target = merged;
 }
 
@@ -84,6 +88,7 @@ fn normalize_genre_label(value: &str) -> String {
     if !exact.is_empty() {
         return exact;
     }
+
     match match_genre_probe(&normalized) {
         Some(mapped) => mapped,
         None => value.trim().to_string(),
@@ -92,51 +97,18 @@ fn normalize_genre_label(value: &str) -> String {
 
 fn match_genre_probe(value: &str) -> Option<String> {
     let rules: [(&str, &[&str]); 6] = [
-        (
-            "Classical",
-            &[
-                "classical",
-                "klassik",
-                "musica clasica",
-                "musique classique",
-            ],
-        ),
-        (
-            "Contemporary classical",
-            &["contemporary classical", "zeitgenossisch", "contemporanea"],
-        ),
+        ("Classical", &["classical", "klassik", "musica clasica", "musique classique"]),
+        ("Contemporary classical", &["contemporary classical", "zeitgenossisch", "contemporanea"]),
         (
             "Chamber music",
-            &[
-                "chamber music",
-                "musique de chambre",
-                "musica de camara",
-                "kammermusik",
-            ],
+            &["chamber music", "musique de chambre", "musica de camara", "kammermusik"],
         ),
         (
             "Soundtrack",
-            &[
-                "soundtrack",
-                "musique de film",
-                "banda sonora",
-                "colonna sonora",
-                "filmmusik",
-            ],
+            &["soundtrack", "musique de film", "banda sonora", "colonna sonora", "filmmusik"],
         ),
-        (
-            "Electronic",
-            &["electronic", "electronique", "electronica", "elektronisch"],
-        ),
-        (
-            "Instrumental",
-            &[
-                "instrumental",
-                "instrumentale",
-                "strumentale",
-                "instrumentalmusik",
-            ],
-        ),
+        ("Electronic", &["electronic", "electronique", "electronica", "elektronisch"]),
+        ("Instrumental", &["instrumental", "instrumentale", "strumentale", "instrumentalmusik"]),
     ];
 
     for (label, terms) in rules {
@@ -146,12 +118,15 @@ fn match_genre_probe(value: &str) -> Option<String> {
             }
         }
     }
+
     if value == "ambient" {
         return Some("Ambient".to_string());
     }
+
     if value == "solo piano" || value == "piano solo" {
         return Some("Solo piano".to_string());
     }
+
     None
 }
 
@@ -186,6 +161,7 @@ fn normalize_genre_probe(value: &str) -> String {
             last_space = true;
         }
     }
+
     out.trim().to_string()
 }
 

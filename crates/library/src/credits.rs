@@ -1,19 +1,18 @@
 //! Independent source credits and artist-level release relationships.
+
+mod read;
+
+pub(super) use read::CreditReader;
+
 use std::collections::{HashMap, HashSet};
 
 use common::{artist_identity_id, artist_identity_key, Album, Artist, ArtistCredit, ArtistCredits};
 use redb::{Database, ReadableTable, TableDefinition, TableError};
 
-use crate::storage::{
-    decode_value, ALBUMS_TABLE, ALBUM_CREDITS_TABLE, TRACKS_TABLE, TRACK_CREDITS_TABLE,
-};
+use crate::storage::{decode_value, ALBUMS_TABLE, ALBUM_CREDITS_TABLE, TRACKS_TABLE, TRACK_CREDITS_TABLE};
 use crate::{ArtistReleaseContribution, ArtistReleaseRelationships, Library, LibraryError};
 
-mod read;
-pub(super) use read::CreditReader;
-
-pub(super) const DISPLAY_CREDIT_RESOLUTIONS: TableDefinition<&str, &[u8]> =
-    TableDefinition::new("display_credit_resolutions_v1");
+pub(super) const DISPLAY_CREDIT_RESOLUTIONS: TableDefinition<&str, &[u8]> = TableDefinition::new("display_credit_resolutions_v1");
 
 pub(super) fn display_credit_key(value: &str) -> String {
     // Punctuation is meaningful here: a list and a band's name can contain
@@ -21,15 +20,14 @@ pub(super) fn display_credit_key(value: &str) -> String {
     value.trim().to_lowercase()
 }
 
-pub(super) fn display_credit_resolutions(
-    db: &Database,
-) -> Result<HashMap<String, ArtistCredits>, LibraryError> {
+pub(super) fn display_credit_resolutions(db: &Database) -> Result<HashMap<String, ArtistCredits>, LibraryError> {
     let read = db.begin_read()?;
     let table = match read.open_table(DISPLAY_CREDIT_RESOLUTIONS) {
         Ok(table) => table,
         Err(TableError::TableDoesNotExist(_)) => return Ok(HashMap::new()),
         Err(err) => return Err(err.into()),
     };
+
     let resolutions = table
         .iter()?
         .map(|entry| {
@@ -40,17 +38,14 @@ pub(super) fn display_credit_resolutions(
     resolutions
 }
 
-fn raw_credits(
-    db: &Database,
-    definition: TableDefinition<&str, &[u8]>,
-    media_id: &str,
-) -> Result<ArtistCredits, LibraryError> {
+fn raw_credits(db: &Database, definition: TableDefinition<&str, &[u8]>, media_id: &str) -> Result<ArtistCredits, LibraryError> {
     let read = db.begin_read()?;
     let table = match read.open_table(definition) {
         Ok(table) => table,
         Err(TableError::TableDoesNotExist(_)) => return Ok(ArtistCredits::default()),
         Err(err) => return Err(err.into()),
     };
+
     let result = match table.get(media_id)? {
         Some(value) => decode_value(value.value()),
         None => Ok(ArtistCredits::default()),
@@ -70,22 +65,14 @@ pub(super) fn resolved_credit_names(
             .or_else(|| explicit.first().map(String::as_str))
             .and_then(|value| resolutions.get(&display_credit_key(value)))
         {
-            return resolved
-                .credits
-                .iter()
-                .map(|credit| credit.name.clone())
-                .collect();
+            return resolved.credits.iter().map(|credit| credit.name.clone()).collect();
         }
     }
+
     credit_names(display, explicit, structured, known)
 }
 
-pub(super) fn credit_names(
-    display: Option<&str>,
-    explicit: &[String],
-    structured: bool,
-    known: &HashSet<String>,
-) -> Vec<String> {
+pub(super) fn credit_names(display: Option<&str>, explicit: &[String], structured: bool, known: &HashSet<String>) -> Vec<String> {
     // Explicit identity tags (including a single band with punctuation) win.
     // A lone ARTIST/ALBUMARTIST value is a display credit, not such a tag.
     let values = if structured || explicit.len() > 1 {
@@ -110,14 +97,17 @@ fn split_display_credit(value: &str, known: &HashSet<String>) -> Vec<String> {
     if value.is_empty() {
         return Vec::new();
     }
+
     if known.contains(&artist_identity_key(value)) {
         return vec![value.to_owned()];
     }
+
     // Match complete identities before interpreting their punctuation as joins.
     // This also preserves a band inside a larger comma-delimited credit.
     if let Some(candidates) = match_known_credit(value, known) {
         return candidates;
     }
+
     let lower = value.to_ascii_lowercase();
     for join in [" featuring ", " feat. ", " feat ", " ft. ", " ft "] {
         if let Some(index) = lower.find(join) {
@@ -126,20 +116,17 @@ fn split_display_credit(value: &str, known: &HashSet<String>) -> Vec<String> {
             if value[..index].trim_end().ends_with('(') {
                 right = right.trim_end_matches(')').trim();
             }
+
             if !left.is_empty() && !right.is_empty() {
-                return [left, right]
-                    .into_iter()
-                    .flat_map(|part| split_display_credit(part, known))
-                    .collect();
+                return [left, right].into_iter().flat_map(|part| split_display_credit(part, known)).collect();
             }
         }
     }
+
     if value.contains([';', '\0']) {
-        return value
-            .split([';', '\0'])
-            .flat_map(|part| split_display_credit(part, known))
-            .collect();
+        return value.split([';', '\0']).flat_map(|part| split_display_credit(part, known)).collect();
     }
+
     // Plain comma lists are a widespread unstructured artist tag format.
     // Mixed conjunction names and comma-stage names remain one identity unless
     // structured tags or independent artist evidence identifies their parts.
@@ -155,6 +142,7 @@ fn split_display_credit(value: &str, known: &HashSet<String>) -> Vec<String> {
             return parts.into_iter().map(str::to_owned).collect();
         }
     }
+
     vec![value.to_owned()]
 }
 
@@ -162,6 +150,7 @@ fn match_known_credit(value: &str, known: &HashSet<String>) -> Option<Vec<String
     if value.is_empty() || value.len() > 8192 {
         return None;
     }
+
     let lower = value.to_ascii_lowercase();
     let mut boundaries = Vec::new();
     for join in [
@@ -184,17 +173,16 @@ fn match_known_credit(value: &str, known: &HashSet<String>) -> Option<Vec<String
         " ft. ",
         " ft ",
     ] {
-        boundaries.extend(
-            lower
-                .match_indices(join)
-                .map(|(start, _)| (start, start + join.len())),
-        );
+        boundaries.extend(lower.match_indices(join).map(|(start, _)| (start, start + join.len())));
     }
+
     boundaries.sort_unstable();
     boundaries.dedup();
+
     if boundaries.len() > 128 {
         return None;
     }
+
     fn visit(
         value: &str,
         start: usize,
@@ -205,10 +193,12 @@ fn match_known_credit(value: &str, known: &HashSet<String>) -> Option<Vec<String
         if let Some(result) = memo.get(&start) {
             return result.clone();
         }
+
         let tail = value[start..].trim();
         if !tail.is_empty() && known.contains(&artist_identity_key(tail)) {
             return Some(vec![tail.to_owned()]);
         }
+
         // Longest complete name wins, provided the remaining credit also
         // resolves. Memoization bounds work for long multi-artist listings.
         for &(end, next) in boundaries.iter().rev().filter(|(end, _)| *end > start) {
@@ -221,9 +211,11 @@ fn match_known_credit(value: &str, known: &HashSet<String>) -> Option<Vec<String
                 }
             }
         }
+
         memo.insert(start, None);
         None
     }
+
     visit(value, 0, &boundaries, known, &mut HashMap::new())
 }
 
@@ -237,6 +229,7 @@ pub fn resolve_display_credit(value: &str, credits: &[ArtistCredit]) -> Option<V
     {
         return None;
     }
+
     let mut identities = HashMap::new();
     let mut ambiguous = HashSet::new();
     for credit in credits {
@@ -244,16 +237,16 @@ pub fn resolve_display_credit(value: &str, credits: &[ArtistCredit]) -> Option<V
             if name.trim().is_empty() {
                 continue;
             }
+
             let key = artist_identity_key(name);
-            if identities
-                .get(&key)
-                .is_some_and(|old: &&ArtistCredit| old.artist_id != credit.artist_id)
-            {
+            if identities.get(&key).is_some_and(|old: &&ArtistCredit| old.artist_id != credit.artist_id) {
                 ambiguous.insert(key.clone());
             }
+
             identities.insert(key, credit);
         }
     }
+
     identities.retain(|key, _| !ambiguous.contains(key));
     let known = identities.keys().cloned().collect();
     let names = match_known_credit(value.trim(), &known)?;
@@ -262,23 +255,14 @@ pub fn resolve_display_credit(value: &str, credits: &[ArtistCredit]) -> Option<V
         .iter()
         .filter_map(|name| {
             let credit = identities.get(&artist_identity_key(name))?;
-            seen.insert(credit.artist_id.clone())
-                .then(|| (*credit).clone())
+            seen.insert(credit.artist_id.clone()).then(|| (*credit).clone())
         })
         .collect();
     // A solo artist's name must not authenticate unmentioned collaborators.
-    credits
-        .iter()
-        .all(|credit| seen.contains(&credit.artist_id))
-        .then_some(resolved)
+    credits.iter().all(|credit| seen.contains(&credit.artist_id)).then_some(resolved)
 }
 
-pub(super) fn source_credits(
-    display: &str,
-    names: &[String],
-    role: &str,
-    source: &str,
-) -> ArtistCredits {
+pub(super) fn source_credits(display: &str, names: &[String], role: &str, source: &str) -> ArtistCredits {
     // Derive join wording only after structured identities independently tell us
     // where each artist ends. A free-form band name is never split here.
     let mut boundaries = Vec::new();
@@ -294,17 +278,20 @@ pub(super) fn source_credits(
             break;
         }
     }
+
     let joins: Vec<String> = (0..names.len())
         .map(|index| {
             if index + 1 == names.len() {
                 return String::new();
             }
+
             if boundaries.len() == names.len() {
                 let value = &display[boundaries[index].1..boundaries[index + 1].0];
                 if !value.contains('\0') && !value.is_empty() {
                     return value.to_owned();
                 }
             }
+
             "; ".into()
         })
         .collect();
@@ -318,12 +305,7 @@ pub(super) fn source_credits(
             role: if role == "track_artist"
                 && index > 0
                 && matches!(
-                    joins[index - 1]
-                        .trim()
-                        .trim_matches(['(', ')'])
-                        .trim()
-                        .to_lowercase()
-                        .as_str(),
+                    joins[index - 1].trim().trim_matches(['(', ')']).trim().to_lowercase().as_str(),
                     "feat." | "feat" | "ft." | "ft" | "featuring"
                 ) {
                 "featured_artist".into()
@@ -334,6 +316,7 @@ pub(super) fn source_credits(
             source: source.into(),
         })
         .collect();
+
     ArtistCredits {
         display_name: display.to_owned(),
         credits,
@@ -350,9 +333,7 @@ pub(super) fn track_credit_search_text(credits: &ArtistCredits) -> String {
         .map(|credit| credit.name.as_str())
         .collect::<Vec<_>>()
         .join(" ");
-    format!("{} {}", credits.display_name, names)
-        .trim()
-        .to_owned()
+    format!("{} {}", credits.display_name, names).trim().to_owned()
 }
 
 // Keep the persisted source wording for identity checks and provenance. Views
@@ -372,24 +353,17 @@ fn presented_credits(
     if billed.len() < 2 {
         return Ok(credits);
     }
-    if billed
-        .iter()
-        .all(|&index| credits.credits[index].source != "local_tags_structured")
-    {
+
+    if billed.iter().all(|&index| credits.credits[index].source != "local_tags_structured") {
         let key = display_credit_key(&credits.display_name);
         if let Some(resolved) = resolution(&key)? {
             if resolved.credits.len() == billed.len()
                 && billed
                     .iter()
                     .zip(&resolved.credits)
-                    .all(|(&index, provider)| {
-                        artist_identity_key(&credits.credits[index].name)
-                            == artist_identity_key(&provider.name)
-                    })
+                    .all(|(&index, provider)| artist_identity_key(&credits.credits[index].name) == artist_identity_key(&provider.name))
             {
-                for (position, (&index, provider)) in
-                    billed.iter().zip(&resolved.credits).enumerate()
-                {
+                for (position, (&index, provider)) in billed.iter().zip(&resolved.credits).enumerate() {
                     let credit = &mut credits.credits[index];
                     credit.credited_name = if provider.credited_name.trim().is_empty() {
                         provider.name.clone()
@@ -404,36 +378,35 @@ fn presented_credits(
                         provider.join_phrase.clone()
                     };
                 }
+
                 credits.display_name = render_billed_credit(&credits, &billed);
                 return Ok(credits);
             }
         }
     }
 
-    let known: HashSet<_> = billed
-        .iter()
-        .map(|&index| artist_identity_key(&credits.credits[index].name))
-        .collect();
+    let known: HashSet<_> = billed.iter().map(|&index| artist_identity_key(&credits.credits[index].name)).collect();
     if known.len() != billed.len() {
         return Ok(credits);
     }
+
     let display = credits.display_name.trim();
     let Some(names) = match_known_credit(display, &known) else {
         return Ok(credits);
     };
-    let ordered: Vec<_> = billed
-        .iter()
-        .map(|&index| artist_identity_key(&credits.credits[index].name))
-        .collect();
+
+    let ordered: Vec<_> = billed.iter().map(|&index| artist_identity_key(&credits.credits[index].name)).collect();
     let parsed: Vec<_> = names.iter().map(|name| artist_identity_key(name)).collect();
     if parsed.iter().collect::<HashSet<_>>() != ordered.iter().collect::<HashSet<_>>() {
         return Ok(credits);
     }
+
     // Distinct source wording can intentionally order the display differently
     // from structured billing. Only repetitions justify removing such text.
     if parsed.len() == ordered.len() && parsed != ordered {
         return Ok(credits);
     }
+
     // Pick a complete contiguous credit in the original billing order. This
     // retains "and" in "Prince, Prince and the Revolution" and cannot change
     // the primary artist by taking a differently ordered trailing credit.
@@ -443,10 +416,12 @@ fn presented_credits(
         let Some(relative) = display[cursor..].find(name) else {
             return Ok(credits);
         };
+
         let start = cursor + relative;
         cursor = start + name.len();
         spans.push((start, cursor));
     }
+
     let window = parsed
         .windows(ordered.len())
         .enumerate()
@@ -461,10 +436,7 @@ fn presented_credits(
     } else {
         // All identities are supported, but repetitions have interleaved them.
         // Use their established order without guessing new joining words.
-        let names: Vec<_> = billed
-            .iter()
-            .map(|&index| credits.credits[index].name.clone())
-            .collect();
+        let names: Vec<_> = billed.iter().map(|&index| credits.credits[index].name.clone()).collect();
         (names.join("; "), names)
     };
     let visible = source_credits(&display, &names, "album_artist", "local_tags");
@@ -472,7 +444,9 @@ fn presented_credits(
         credits.credits[index].credited_name = visible.credited_name;
         credits.credits[index].join_phrase = visible.join_phrase;
     }
+
     credits.display_name = display;
+
     Ok(credits)
 }
 
@@ -490,11 +464,7 @@ impl Library {
     /// Remember a verified interpretation of an unstructured album display.
     /// Rebuilding through the regular scan updates all credits and indices and
     /// removes obsolete inferred artists without moving any media IDs.
-    pub fn resolve_album_display_credit(
-        &self,
-        album_id: &str,
-        provider_credits: &[ArtistCredit],
-    ) -> Result<bool, LibraryError> {
+    pub fn resolve_album_display_credit(&self, album_id: &str, provider_credits: &[ArtistCredit]) -> Result<bool, LibraryError> {
         self.resolve_album_display_credit_with_guard(album_id, provider_credits, || Ok(()))
     }
 
@@ -510,67 +480,58 @@ impl Library {
         let _scan = crate::indexing::scan_lock(&self.cancellation)?;
         let _application_guard = application_guard()?;
         let write = crate::begin_write_cancellable(&self.db, &self.cancellation)?;
+
         {
             let sources = write.open_table(ALBUM_CREDITS_TABLE)?;
             let Some(value) = sources.get(album_id)? else {
                 return Ok(false);
             };
+
             let source: ArtistCredits = decode_value(value.value())?;
-            let billed: Vec<_> = source
-                .credits
-                .iter()
-                .filter(|credit| credit.is_album_artist())
-                .collect();
-            if billed.is_empty()
-                || billed
-                    .iter()
-                    .any(|credit| credit.source == "local_tags_structured")
-            {
+            let billed: Vec<_> = source.credits.iter().filter(|credit| credit.is_album_artist()).collect();
+            if billed.is_empty() || billed.iter().any(|credit| credit.source == "local_tags_structured") {
                 return Ok(false);
             }
-            let Some(resolved) = resolve_display_credit(&source.display_name, provider_credits)
-            else {
+
+            let Some(resolved) = resolve_display_credit(&source.display_name, provider_credits) else {
                 return Ok(false);
             };
+
             // A single identity's alias is not a broken collaboration credit.
             // Preserve that local primary instead of renaming it remotely.
             if billed.len() == 1 && resolved.len() == 1 {
                 return Ok(false);
             }
+
             if billed
                 .iter()
                 .map(|credit| artist_identity_key(&credit.name))
-                .eq(resolved
-                    .iter()
-                    .map(|credit| artist_identity_key(&credit.name)))
+                .eq(resolved.iter().map(|credit| artist_identity_key(&credit.name)))
             {
                 return Ok(false);
             }
+
             let key = display_credit_key(&source.display_name);
             let mut resolutions = write.open_table(DISPLAY_CREDIT_RESOLUTIONS)?;
             if let Some(value) = resolutions.get(key.as_str())? {
                 let previous: ArtistCredits = decode_value(value.value())?;
-                let previous_ids: HashSet<_> = previous
-                    .credits
-                    .iter()
-                    .map(|credit| &credit.artist_id)
-                    .collect();
-                let incoming_ids: HashSet<_> =
-                    resolved.iter().map(|credit| &credit.artist_id).collect();
+                let previous_ids: HashSet<_> = previous.credits.iter().map(|credit| &credit.artist_id).collect();
+                let incoming_ids: HashSet<_> = resolved.iter().map(|credit| &credit.artist_id).collect();
                 if previous_ids != incoming_ids {
                     return Ok(false);
                 }
             }
+
             let bytes = crate::storage::encode_value(&ArtistCredits {
                 display_name: source.display_name,
                 credits: resolved,
             })?;
             resolutions.insert(key.as_str(), bytes.as_slice())?;
-            write.open_table(crate::storage::META_TABLE)?.insert(
-                crate::indexing::DISPLAY_CREDIT_RESOLUTIONS_DIRTY,
-                &[1u8][..],
-            )?;
+            write
+                .open_table(crate::storage::META_TABLE)?
+                .insert(crate::indexing::DISPLAY_CREDIT_RESOLUTIONS_DIRTY, &[1u8][..])?;
         }
+
         self.check_cancelled()?;
         write.commit_cancellable(&self.cancellation)?;
         crate::indexing::scan_locked(
@@ -584,6 +545,7 @@ impl Library {
             self.tag_reader.as_ref(),
         )?;
         self.catalog_changed();
+
         Ok(true)
     }
 
@@ -607,11 +569,7 @@ impl Library {
         self.album_credits_from_read(&read, album_id)
     }
 
-    pub(super) fn album_credits_from_read(
-        &self,
-        read: &redb::ReadTransaction,
-        album_id: &str,
-    ) -> Result<ArtistCredits, LibraryError> {
+    pub(super) fn album_credits_from_read(&self, read: &redb::ReadTransaction, album_id: &str) -> Result<ArtistCredits, LibraryError> {
         CreditReader::new(read).load_album_credits(album_id)
     }
 
@@ -620,11 +578,7 @@ impl Library {
         self.track_credits_from_read(&read, track_id)
     }
 
-    pub(super) fn track_credits_from_read(
-        &self,
-        read: &redb::ReadTransaction,
-        track_id: &str,
-    ) -> Result<ArtistCredits, LibraryError> {
+    pub(super) fn track_credits_from_read(&self, read: &redb::ReadTransaction, track_id: &str) -> Result<ArtistCredits, LibraryError> {
         CreditReader::new(read).load_track_credits(track_id)
     }
 
@@ -645,16 +599,14 @@ impl Library {
         self.billed_artist_ids_from_read(&read)
     }
 
-    pub(super) fn billed_artist_ids_from_read(
-        &self,
-        read: &redb::ReadTransaction,
-    ) -> Result<HashSet<String>, LibraryError> {
+    pub(super) fn billed_artist_ids_from_read(&self, read: &redb::ReadTransaction) -> Result<HashSet<String>, LibraryError> {
         let mut ids = HashSet::new();
         for entry in read.open_table(ALBUMS_TABLE)?.iter()? {
             let (_, value) = entry?;
             let album: Album = decode_value(value.value())?;
             ids.extend(album.all_artist_ids().iter().cloned());
         }
+
         match read.open_table(TRACK_CREDITS_TABLE) {
             Ok(table) => {
                 for entry in table.iter()? {
@@ -678,6 +630,7 @@ impl Library {
             }
             Err(err) => return Err(err.into()),
         }
+
         Ok(ids)
     }
 
@@ -691,16 +644,14 @@ impl Library {
         if include_contributors {
             return self.list_artists(search, limit, offset);
         }
+
         let billed = self.billed_artist_ids()?;
         // Filter before pagination so supporting credits cannot shorten pages
         // or inflate the total and make clients stop loading early.
         self.list_artists_matching(search, limit, offset, Some(&billed))
     }
 
-    pub fn headline_album_counts(
-        &self,
-        artist_ids: &[String],
-    ) -> Result<HashMap<String, usize>, LibraryError> {
+    pub fn headline_album_counts(&self, artist_ids: &[String]) -> Result<HashMap<String, usize>, LibraryError> {
         let wanted: HashSet<_> = artist_ids.iter().cloned().collect();
         let mut counts: HashMap<_, _> = artist_ids.iter().cloned().map(|id| (id, 0)).collect();
         let read = self.db.begin_read()?;
@@ -714,30 +665,27 @@ impl Library {
                         }
                     }
                 }
+
                 return Ok(counts);
             }
             Err(err) => return Err(err.into()),
         };
+
         for entry in table.iter()? {
             let (_, value) = entry?;
             let credits: ArtistCredits = decode_value(value.value())?;
             let mut counted = HashSet::new();
             for credit in credits.credits {
-                if credit.role == "album_artist"
-                    && wanted.contains(&credit.artist_id)
-                    && counted.insert(credit.artist_id.clone())
-                {
+                if credit.role == "album_artist" && wanted.contains(&credit.artist_id) && counted.insert(credit.artist_id.clone()) {
                     *counts.entry(credit.artist_id).or_default() += 1;
                 }
             }
         }
+
         Ok(counts)
     }
 
-    pub fn artist_release_relationships(
-        &self,
-        artist_id: &str,
-    ) -> Result<ArtistReleaseRelationships, LibraryError> {
+    pub fn artist_release_relationships(&self, artist_id: &str) -> Result<ArtistReleaseRelationships, LibraryError> {
         let mut result = ArtistReleaseRelationships::default();
         for album in self.list_artist_albums(artist_id)? {
             let album_credits = self.album_credits(&album.id)?.credits;
@@ -754,12 +702,7 @@ impl Library {
                 .len()
                 > 1;
             let mut tracks = self.get_album_tracks(&album.id)?;
-            tracks.sort_by_key(|track| {
-                (
-                    track.disc_no.unwrap_or(u16::MAX),
-                    track.track_no.unwrap_or(u16::MAX),
-                )
-            });
+            tracks.sort_by_key(|track| (track.disc_no.unwrap_or(u16::MAX), track.track_no.unwrap_or(u16::MAX)));
             let mut appearance = contribution(&album);
             let mut other = contribution(&album);
             let mut collab = contribution(&album);
@@ -768,16 +711,19 @@ impl Library {
                     if credit.is_album_artist() {
                         push_unique(&mut collab.roles, credit.role.clone());
                     }
+
                     if credit.role != "album_artist" {
                         push_unique(&mut other.roles, credit.role.clone());
                     }
                 }
             }
+
             // Verified provider album credits can add a release-level identity
             // while the local display wording remains in the source table.
             if is_headline {
                 push_unique(&mut collab.roles, "album_artist".into());
             }
+
             for track in tracks {
                 let mut appearance_roles = Vec::new();
                 let mut other_roles = Vec::new();
@@ -785,12 +731,14 @@ impl Library {
                     if credit.artist_id != artist_id {
                         continue;
                     }
+
                     if matches!(credit.role.as_str(), "track_artist" | "featured_artist") {
                         push_unique(&mut appearance_roles, credit.role);
                     } else {
                         push_unique(&mut other_roles, credit.role);
                     }
                 }
+
                 if !appearance_roles.is_empty() {
                     appearance.track_ids.push(track.id.clone());
                     appearance.track_titles.push(track.title.clone());
@@ -798,6 +746,7 @@ impl Library {
                         push_unique(&mut appearance.roles, role);
                     }
                 }
+
                 if !other_roles.is_empty() {
                     other.track_ids.push(track.id.clone());
                     other.track_titles.push(track.title.clone());
@@ -805,6 +754,7 @@ impl Library {
                         push_unique(&mut other.roles, role.clone());
                     }
                 }
+
                 // Joint album billing applies to the entire release. Song
                 // guests and supporting roles retain their separate scope.
                 if is_headline && shared_headline {
@@ -812,6 +762,7 @@ impl Library {
                     collab.track_titles.push(track.title);
                 }
             }
+
             if is_headline {
                 if !shared_headline {
                     result.albums.push(album);
@@ -819,15 +770,18 @@ impl Library {
             } else if !appearance.track_ids.is_empty() {
                 result.appears_on.push(appearance);
             }
+
             // Headline releases already have a section; retain their supporting
             // roles in detailed album/song credits without another album card.
             if !is_headline && !other.roles.is_empty() {
                 result.other_credits.push(other);
             }
+
             if is_headline && shared_headline {
                 result.collab_albums.push(collab);
             }
         }
+
         Ok(result)
     }
 }
@@ -849,19 +803,18 @@ fn push_unique(values: &mut Vec<String>, value: String) {
 
 #[cfg(test)]
 mod tests {
-    use super::{credit_names, resolve_display_credit};
-    use common::{artist_identity_key, ArtistCredit};
     use std::collections::HashSet;
+
+    use common::{artist_identity_key, ArtistCredit};
+
+    use super::{credit_names, resolve_display_credit};
 
     #[test]
     fn parses_display_lists_and_features_without_splitting_authoritative_band_names() {
         let known = HashSet::new();
         for (display, expected) in [
             ("Artist One,Artist Two", vec!["Artist One", "Artist Two"]),
-            (
-                "Artist One; Artist Two; artist one",
-                vec!["Artist One", "Artist Two"],
-            ),
+            ("Artist One; Artist Two; artist one", vec!["Artist One", "Artist Two"]),
             ("Artist One FEAT. Guest", vec!["Artist One", "Guest"]),
             ("Earth, Wind & Fire", vec!["Earth, Wind & Fire"]),
             ("Tyler, The Creator", vec!["Tyler, The Creator"]),
@@ -870,13 +823,9 @@ mod tests {
         ] {
             assert_eq!(credit_names(Some(display), &[], false, &known), expected);
         }
+
         assert_eq!(
-            credit_names(
-                Some("Artist One, Artist Two"),
-                &["Artist One, Artist Two".into()],
-                true,
-                &known
-            ),
+            credit_names(Some("Artist One, Artist Two"), &["Artist One, Artist Two".into()], true, &known),
             ["Artist One, Artist Two"]
         );
     }
@@ -894,17 +843,13 @@ mod tests {
         ] {
             assert!(credit_names(Some(display), &[], false, &known).len() > 1);
         }
+
         assert_eq!(
             credit_names(Some("Artist One & Unknown Band"), &[], false, &known),
             ["Artist One & Unknown Band"]
         );
-        let known = [artist_identity_key("Name, With Comma")]
-            .into_iter()
-            .collect();
-        assert_eq!(
-            credit_names(Some("Name, With Comma"), &[], false, &known),
-            ["Name, With Comma"]
-        );
+        let known = [artist_identity_key("Name, With Comma")].into_iter().collect();
+        assert_eq!(credit_names(Some("Name, With Comma"), &[], false, &known), ["Name, With Comma"]);
     }
 
     fn provider_credit(id: &str, name: &str, credited_name: &str) -> ArtistCredit {
@@ -921,54 +866,25 @@ mod tests {
     #[test]
     fn matches_complete_names_inside_cross_genre_collaboration_displays() {
         for (display, names) in [
-            (
-                "Prince, Prince and the Revolution",
-                vec!["Prince", "Prince and the Revolution"],
-            ),
-            (
-                "Guest, Earth, Wind & Fire",
-                vec!["Guest", "Earth, Wind & Fire"],
-            ),
-            (
-                "Scott Walker + Sunn O)))",
-                vec!["Scott Walker", "Sunn O)))"],
-            ),
+            ("Prince, Prince and the Revolution", vec!["Prince", "Prince and the Revolution"]),
+            ("Guest, Earth, Wind & Fire", vec!["Guest", "Earth, Wind & Fire"]),
+            ("Scott Walker + Sunn O)))", vec!["Scott Walker", "Sunn O)))"]),
             ("Lou Reed / John Cale", vec!["Lou Reed", "John Cale"]),
             (
                 "Metallica with Michael Kamen conducting the San Francisco Symphony",
                 vec!["Metallica", "Michael Kamen", "San Francisco Symphony"],
             ),
-            (
-                "Maverick City Music & Kirk Franklin",
-                vec!["Maverick City Music", "Kirk Franklin"],
-            ),
-            (
-                "Анна Нетребко & Rolando Villazón",
-                vec!["Анна Нетребко", "Rolando Villazón"],
-            ),
-            (
-                "Nusrat Fateh Ali Khan & Michael Brook",
-                vec!["Nusrat Fateh Ali Khan", "Michael Brook"],
-            ),
+            ("Maverick City Music & Kirk Franklin", vec!["Maverick City Music", "Kirk Franklin"]),
+            ("Анна Нетребко & Rolando Villazón", vec!["Анна Нетребко", "Rolando Villazón"]),
+            ("Nusrat Fateh Ali Khan & Michael Brook", vec!["Nusrat Fateh Ali Khan", "Michael Brook"]),
         ] {
             let known = names.iter().map(|name| artist_identity_key(name)).collect();
-            assert_eq!(
-                credit_names(Some(display), &[], false, &known),
-                names,
-                "{display}"
-            );
+            assert_eq!(credit_names(Some(display), &[], false, &known), names, "{display}");
         }
-        let known = ["Prince", "The Revolution"]
-            .into_iter()
-            .map(artist_identity_key)
-            .collect();
+
+        let known = ["Prince", "The Revolution"].into_iter().map(artist_identity_key).collect();
         assert_eq!(
-            credit_names(
-                Some("Prince, Prince and the Revolution"),
-                &[],
-                false,
-                &known
-            ),
+            credit_names(Some("Prince, Prince and the Revolution"), &[], false, &known),
             ["Prince", "the Revolution"]
         );
     }
@@ -979,13 +895,9 @@ mod tests {
             provider_credit("prince", "Prince", "Prince"),
             provider_credit("revolution", "The Revolution", "the Revolution"),
         ];
-        let resolved =
-            resolve_display_credit("Prince, Prince and the Revolution", &credits).unwrap();
+        let resolved = resolve_display_credit("Prince, Prince and the Revolution", &credits).unwrap();
         assert_eq!(
-            resolved
-                .iter()
-                .map(|credit| credit.artist_id.as_str())
-                .collect::<Vec<_>>(),
+            resolved.iter().map(|credit| credit.artist_id.as_str()).collect::<Vec<_>>(),
             ["prince", "revolution"]
         );
         assert!(resolve_display_credit("Prince", &credits).is_none());
@@ -993,42 +905,27 @@ mod tests {
 
         let mut repeated = credits.to_vec();
         repeated.push(provider_credit("prince", "Prince", "Prince"));
-        assert_eq!(
-            resolve_display_credit("Prince and the Revolution", &repeated)
-                .unwrap()
-                .len(),
-            2
-        );
+        assert_eq!(resolve_display_credit("Prince and the Revolution", &repeated).unwrap().len(), 2);
     }
 
     #[test]
     fn provider_group_id_preserves_duos_and_conflicting_aliases_are_rejected() {
         for (name, credited) in [
             ("BeBe & CeCe Winans", "BeBe & CeCe Winans"),
-            (
-                "Robert Plant & Alison Krauss",
-                "Robert Plant | Alison Krauss",
-            ),
+            ("Robert Plant & Alison Krauss", "Robert Plant | Alison Krauss"),
             ("Jimmy Page & Robert Plant", "Jimmy Page & Robert Plant"),
             ("Earth, Wind & Fire", "Earth, Wind & Fire"),
         ] {
             let credits = [provider_credit("group", name, credited)];
             assert_eq!(resolve_display_credit(credited, &credits).unwrap(), credits);
         }
+
         let credits = [
             provider_credit("one", "First Artist", "Shared Name"),
             provider_credit("two", "Second Artist", "Shared Name"),
         ];
         assert!(resolve_display_credit("Shared Name & Second Artist", &credits).is_none());
-        assert_eq!(
-            resolve_display_credit("First Artist & Second Artist", &credits)
-                .unwrap()
-                .len(),
-            2
-        );
-        assert!(
-            resolve_display_credit("First Artist", &[provider_credit("", "First Artist", "")])
-                .is_none()
-        );
+        assert_eq!(resolve_display_credit("First Artist & Second Artist", &credits).unwrap().len(), 2);
+        assert!(resolve_display_credit("First Artist", &[provider_credit("", "First Artist", "")]).is_none());
     }
 }

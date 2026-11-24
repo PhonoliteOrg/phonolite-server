@@ -33,33 +33,42 @@ impl AlbumSourceIdentity {
         if self.schema_version != ALBUM_SOURCE_IDENTITY_SCHEMA_VERSION {
             return Err("unsupported schema version");
         }
+
         if self.context_fingerprint.trim().is_empty() {
             return Err("missing local context fingerprint");
         }
+
         if !is_musicbrainz_id(&self.musicbrainz_release_id) {
             return Err("invalid MusicBrainz release ID");
         }
+
         if !is_musicbrainz_id(&self.musicbrainz_release_group_id) {
             return Err("invalid MusicBrainz release-group ID");
         }
+
         if self.canonical_title.trim().is_empty() {
             return Err("missing canonical title");
         }
+
         if self.artist_names.is_empty()
             || self.artist_names.len() != self.artist_ids.len()
             || self.artist_names.iter().any(|name| name.trim().is_empty())
         {
             return Err("missing or unpaired artist names and IDs");
         }
+
         if self.artist_ids.iter().any(|id| !is_musicbrainz_id(id)) {
             return Err("invalid MusicBrainz artist ID");
         }
+
         if self.verified_at_ms == 0 {
             return Err("missing verification timestamp");
         }
+
         if self.evidence.trim().is_empty() {
             return Err("missing verification evidence");
         }
+
         Ok(())
     }
 }
@@ -68,23 +77,22 @@ impl Library {
     /// Return a verified identity only while its schema and local source
     /// fingerprint still match. Missing or damaged optional cache entries are
     /// misses; they never prevent reading existing albums or rebuilding proof.
-    pub fn get_album_source_identity(
-        &self,
-        album_id: &str,
-        expected_fingerprint: &str,
-    ) -> Result<Option<AlbumSourceIdentity>, LibraryError> {
+    pub fn get_album_source_identity(&self, album_id: &str, expected_fingerprint: &str) -> Result<Option<AlbumSourceIdentity>, LibraryError> {
         if album_id.trim().is_empty() || expected_fingerprint.trim().is_empty() {
             return Ok(None);
         }
+
         let read = self.db.begin_read()?;
         let table = match read.open_table(ALBUM_SOURCE_IDENTITY_TABLE) {
             Ok(table) => table,
             Err(TableError::TableDoesNotExist(_)) => return Ok(None),
             Err(err) => return Err(err.into()),
         };
+
         let Some(value) = table.get(album_id)? else {
             return Ok(None);
         };
+
         let identity: AlbumSourceIdentity = match serde_json::from_slice(value.value()) {
             Ok(identity) => identity,
             Err(_) => {
@@ -98,11 +106,10 @@ impl Library {
                 return Ok(None);
             }
         };
-        if identity.schema_version != ALBUM_SOURCE_IDENTITY_SCHEMA_VERSION
-            || identity.context_fingerprint != expected_fingerprint
-        {
+        if identity.schema_version != ALBUM_SOURCE_IDENTITY_SCHEMA_VERSION || identity.context_fingerprint != expected_fingerprint {
             return Ok(None);
         }
+
         if let Err(reason) = identity.validate() {
             warn!(
                 target: "metadata_external",
@@ -111,35 +118,32 @@ impl Library {
             );
             return Ok(None);
         }
+
         Ok(Some(identity))
     }
 
     /// Persist caller-verified release proof without modifying Album/Track
     /// records, enrichment counts, or the index version. Scans retain this
     /// sidecar; a changed source fingerprint invalidates reuse on the next read.
-    pub fn set_album_source_identity(
-        &self,
-        album_id: &str,
-        identity: &AlbumSourceIdentity,
-    ) -> Result<(), LibraryError> {
+    pub fn set_album_source_identity(&self, album_id: &str, identity: &AlbumSourceIdentity) -> Result<(), LibraryError> {
         self.check_cancelled()?;
+
         if album_id.trim().is_empty() {
-            return Err(LibraryError::InvalidSourceIdentity(
-                "missing album ID".into(),
-            ));
+            return Err(LibraryError::InvalidSourceIdentity("missing album ID".into()));
         }
-        identity
-            .validate()
-            .map_err(|reason| LibraryError::InvalidSourceIdentity(reason.into()))?;
-        let bytes = serde_json::to_vec(identity)
-            .map_err(|err| LibraryError::InvalidSourceIdentity(err.to_string()))?;
+
+        identity.validate().map_err(|reason| LibraryError::InvalidSourceIdentity(reason.into()))?;
+        let bytes = serde_json::to_vec(identity).map_err(|err| LibraryError::InvalidSourceIdentity(err.to_string()))?;
         let write = crate::begin_write_cancellable(&self.db, &self.cancellation)?;
+
         {
             let mut table = write.open_table(ALBUM_SOURCE_IDENTITY_TABLE)?;
             table.insert(album_id, bytes.as_slice())?;
         }
+
         self.check_cancelled()?;
         write.commit_cancellable(&self.cancellation)?;
+
         Ok(())
     }
 }
@@ -156,9 +160,7 @@ fn is_musicbrainz_id(value: &str) -> bool {
                 byte.is_ascii_hexdigit()
             }
         })
-        && bytes
-            .iter()
-            .any(|byte| byte.is_ascii_hexdigit() && *byte != b'0')
+        && bytes.iter().any(|byte| byte.is_ascii_hexdigit() && *byte != b'0')
 }
 
 #[cfg(test)]

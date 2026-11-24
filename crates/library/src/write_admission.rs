@@ -1,4 +1,5 @@
 //! Shared writer admission. Waiting jobs can leave before entering redb.
+
 use std::collections::HashMap;
 use std::ops::Deref;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -20,15 +21,11 @@ fn gate(db: &Database) -> Arc<Gate> {
     static GATES: OnceLock<Mutex<HashMap<usize, Weak<Gate>>>> = OnceLock::new();
     let mut gates = GATES.get_or_init(Default::default).lock();
     gates.retain(|_, gate| gate.strong_count() > 0);
-    gates
-        .entry(db as *const Database as usize)
-        .or_default()
-        .upgrade()
-        .unwrap_or_else(|| {
-            let gate = Arc::new(Gate::default());
-            gates.insert(db as *const Database as usize, Arc::downgrade(&gate));
-            gate
-        })
+    gates.entry(db as *const Database as usize).or_default().upgrade().unwrap_or_else(|| {
+        let gate = Arc::new(Gate::default());
+        gates.insert(db as *const Database as usize, Arc::downgrade(&gate));
+        gate
+    })
 }
 
 struct Permit(Arc<Gate>);
@@ -41,11 +38,13 @@ impl Permit {
             if cancellation.is_some_and(|flag| flag.load(Ordering::Acquire)) {
                 return Err(LibraryError::Cancelled);
             }
+
             if !*busy {
                 *busy = true;
                 drop(busy);
                 return Ok(Self(gate));
             }
+
             gate.changed.wait_for(&mut busy, Duration::from_millis(10));
         }
     }
@@ -54,6 +53,7 @@ impl Permit {
 impl Drop for Permit {
     fn drop(&mut self) {
         *self.0.busy.lock() = false;
+
         self.0.changed.notify_one();
     }
 }
@@ -67,6 +67,7 @@ pub struct AdmittedWriteTransaction<'db> {
 
 impl<'db> Deref for AdmittedWriteTransaction<'db> {
     type Target = redb::WriteTransaction<'db>;
+
     fn deref(&self) -> &Self::Target {
         self.inner.as_ref().expect("live transaction")
     }
@@ -79,7 +80,9 @@ impl AdmittedWriteTransaction<'_> {
 
     pub fn commit_cancellable(self, cancellation: &AtomicBool) -> Result<(), LibraryError> {
         crate::check_cancelled(cancellation)?;
+
         self.commit()?;
+
         Ok(())
     }
 }
@@ -88,6 +91,7 @@ impl AdmittedWriteTransaction<'_> {
 pub fn begin_write(db: &Database) -> Result<AdmittedWriteTransaction<'_>, TransactionError> {
     let permit = Permit::acquire(db, None).expect("uncancellable admission");
     let inner = db.begin_write()?;
+
     Ok(AdmittedWriteTransaction {
         inner: Some(inner),
         _permit: permit,
@@ -95,10 +99,7 @@ pub fn begin_write(db: &Database) -> Result<AdmittedWriteTransaction<'_>, Transa
 }
 
 /// The shared gate must be used by every writer of this Database instance.
-pub fn begin_write_cancellable<'db>(
-    db: &'db Database,
-    cancellation: &AtomicBool,
-) -> Result<AdmittedWriteTransaction<'db>, LibraryError> {
+pub fn begin_write_cancellable<'db>(db: &'db Database, cancellation: &AtomicBool) -> Result<AdmittedWriteTransaction<'db>, LibraryError> {
     let permit = Permit::acquire(db, Some(cancellation))?;
     let inner = db.begin_write()?;
     let write = AdmittedWriteTransaction {
@@ -106,22 +107,22 @@ pub fn begin_write_cancellable<'db>(
         _permit: permit,
     };
     crate::check_cancelled(cancellation)?;
+
     Ok(write)
 }
 
 #[cfg(test)]
 mod tests {
-    use super::*;
-    use redb::{ReadableTable, TableDefinition};
     use std::sync::mpsc;
+
+    use redb::{ReadableTable, TableDefinition};
+
+    use super::*;
+
     const VALUES: TableDefinition<&str, u64> = TableDefinition::new("values");
 
     fn database() -> Arc<Database> {
-        Arc::new(
-            Database::builder()
-                .create_with_backend(redb::backends::InMemoryBackend::new())
-                .unwrap(),
-        )
+        Arc::new(Database::builder().create_with_backend(redb::backends::InMemoryBackend::new()).unwrap())
     }
 
     #[test]
@@ -134,10 +135,7 @@ mod tests {
         let worker_flag = flag.clone();
         let worker = std::thread::spawn(move || {
             done_tx
-                .send(matches!(
-                    begin_write_cancellable(&worker_db, &worker_flag),
-                    Err(LibraryError::Cancelled)
-                ))
+                .send(matches!(begin_write_cancellable(&worker_db, &worker_flag), Err(LibraryError::Cancelled)))
                 .unwrap();
         });
         flag.store(true, Ordering::Release);
@@ -155,16 +153,9 @@ mod tests {
         write.open_table(VALUES).unwrap().insert("old", 1).unwrap();
         write.commit_cancellable(&flag).unwrap();
         let write = begin_write_cancellable(&db, &flag).unwrap();
-        write
-            .open_table(VALUES)
-            .unwrap()
-            .insert("discard", 2)
-            .unwrap();
+        write.open_table(VALUES).unwrap().insert("discard", 2).unwrap();
         flag.store(true, Ordering::Release);
-        assert!(matches!(
-            write.commit_cancellable(&flag),
-            Err(LibraryError::Cancelled)
-        ));
+        assert!(matches!(write.commit_cancellable(&flag), Err(LibraryError::Cancelled)));
         let read = db.begin_read().unwrap();
         let table = read.open_table(VALUES).unwrap();
         assert_eq!(table.get("old").unwrap().unwrap().value(), 1);

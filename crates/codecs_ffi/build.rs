@@ -18,6 +18,7 @@ fn main() {
         if config.get_profile() == "Debug" {
             config.profile("RelWithDebInfo").cflag("/Z7").cflag("/Od");
         }
+
         let static_crt = std::env::var("CARGO_CFG_TARGET_FEATURE")
             .unwrap_or_default()
             .split(',')
@@ -43,10 +44,7 @@ fn main() {
         .define("CMAKE_INSTALL_LIBDIR", "lib")
         .build();
 
-    println!(
-        "cargo:rustc-link-search=native={}",
-        destination.join("lib").display()
-    );
+    println!("cargo:rustc-link-search=native={}", destination.join("lib").display());
     println!("cargo:rustc-link-lib=static=opus");
     if std::env::var("CARGO_CFG_TARGET_FAMILY").as_deref() == Ok("unix") {
         println!("cargo:rustc-link-lib=m");

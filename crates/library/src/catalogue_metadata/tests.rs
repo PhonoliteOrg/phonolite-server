@@ -5,18 +5,11 @@ use redb::{Database, TableDefinition};
 use serde::Serialize;
 
 use super::*;
-use crate::storage::{
-    album_track_key, encode_value, ALBUMS_TABLE, ALBUM_CREDITS_TABLE, ARTISTS_TABLE, TRACKS_TABLE,
-    TRACK_CREDITS_TABLE,
-};
+use crate::storage::{album_track_key, encode_value, ALBUMS_TABLE, ALBUM_CREDITS_TABLE, ARTISTS_TABLE, TRACKS_TABLE, TRACK_CREDITS_TABLE};
 
 fn library() -> Library {
-    let db = Database::builder()
-        .create_with_backend(redb::backends::InMemoryBackend::new())
-        .unwrap();
-    Library::load_or_scan_with_db(Vec::new(), Arc::new(db))
-        .unwrap()
-        .0
+    let db = Database::builder().create_with_backend(redb::backends::InMemoryBackend::new()).unwrap();
+    Library::load_or_scan_with_db(Vec::new(), Arc::new(db)).unwrap().0
 }
 
 fn put<T: Serialize>(library: &Library, table: TableDefinition<&str, &[u8]>, id: &str, value: &T) {
@@ -26,16 +19,14 @@ fn put<T: Serialize>(library: &Library, table: TableDefinition<&str, &[u8]>, id:
         .unwrap()
         .insert(id, encode_value(value).unwrap().as_slice())
         .unwrap();
+
     write.commit().unwrap();
 }
 
 fn corrupt(library: &Library, id: &str) {
     let write = library.db.begin_write().unwrap();
-    write
-        .open_table(ARTISTS_TABLE)
-        .unwrap()
-        .insert(id, &[255u8][..])
-        .unwrap();
+    write.open_table(ARTISTS_TABLE).unwrap().insert(id, &[255u8][..]).unwrap();
+
     write.commit().unwrap();
 }
 
@@ -87,25 +78,17 @@ fn track(id: &str) -> Track {
 fn credits(role: &str) -> ArtistCredits {
     ArtistCredits {
         display_name: "main feat. guest".into(),
-        credits: [
-            ("main", role),
-            ("guest", "featured_artist"),
-            ("unused", "composer"),
-        ]
-        .into_iter()
-        .map(|(id, role)| ArtistCredit {
-            artist_id: id.into(),
-            name: id.into(),
-            credited_name: id.into(),
-            role: role.into(),
-            join_phrase: if id == "main" {
-                " feat. ".into()
-            } else {
-                String::new()
-            },
-            source: "local_tags_structured".into(),
-        })
-        .collect(),
+        credits: [("main", role), ("guest", "featured_artist"), ("unused", "composer")]
+            .into_iter()
+            .map(|(id, role)| ArtistCredit {
+                artist_id: id.into(),
+                name: id.into(),
+                credited_name: id.into(),
+                role: role.into(),
+                join_phrase: if id == "main" { " feat. ".into() } else { String::new() },
+                source: "local_tags_structured".into(),
+            })
+            .collect(),
     }
 }
 
@@ -113,32 +96,12 @@ fn fixture() -> (Library, Album, Track) {
     let library = library();
     let album = album();
     let track = track("one");
-    put(
-        &library,
-        ARTISTS_TABLE,
-        "main",
-        &artist("main", &["rock", "jazz"]),
-    );
-    put(
-        &library,
-        ARTISTS_TABLE,
-        "guest",
-        &artist("guest", &["JAZZ", " r&b "]),
-    );
+    put(&library, ARTISTS_TABLE, "main", &artist("main", &["rock", "jazz"]));
+    put(&library, ARTISTS_TABLE, "guest", &artist("guest", &["JAZZ", " r&b "]));
     put(&library, ALBUMS_TABLE, &album.id, &album);
     put(&library, TRACKS_TABLE, &track.id, &track);
-    put(
-        &library,
-        TRACK_CREDITS_TABLE,
-        &track.id,
-        &credits("track_artist"),
-    );
-    put(
-        &library,
-        ALBUM_CREDITS_TABLE,
-        &album.id,
-        &credits("album_artist"),
-    );
+    put(&library, TRACK_CREDITS_TABLE, &track.id, &credits("track_artist"));
+    put(&library, ALBUM_CREDITS_TABLE, &album.id, &credits("album_artist"));
     (library, album, track)
 }
 
@@ -148,19 +111,11 @@ fn repeated_inputs_share_table_opens_and_decodes_but_keep_ordered_output() {
     let mut tagged = track.clone();
     tagged.genres = vec![" ambient ".into()];
     let tracks: Vec<_> = (0..1_000)
-        .map(|index| {
-            if index % 2 == 0 {
-                track.clone()
-            } else {
-                tagged.clone()
-            }
-        })
+        .map(|index| if index % 2 == 0 { track.clone() } else { tagged.clone() })
         .collect();
     let read = library.db.begin_read().unwrap();
     let mut reader = CreditReader::new(&read);
-    let metadata = library
-        .track_view_metadata_from_reader(&tracks, &mut reader)
-        .unwrap();
+    let metadata = library.track_view_metadata_from_reader(&tracks, &mut reader).unwrap();
     assert_eq!(metadata.tracks.len(), 1_000);
     assert_eq!(metadata.artist_names.len(), 1);
     assert_eq!(metadata.album_titles.len(), 1);
@@ -168,14 +123,7 @@ fn repeated_inputs_share_table_opens_and_decodes_but_keep_ordered_output() {
     assert_eq!(reader.work(), (3, 3));
     for (index, metadata) in metadata.tracks.iter().enumerate() {
         assert_eq!(metadata.credits, credits("track_artist"));
-        assert_eq!(
-            metadata.genres,
-            if index % 2 == 0 {
-                vec!["Soul"]
-            } else {
-                vec!["Ambient"]
-            }
-        );
+        assert_eq!(metadata.genres, if index % 2 == 0 { vec!["Soul"] } else { vec!["Ambient"] });
         assert_eq!(metadata.listening_genres, vec!["Soul"]);
     }
 }
@@ -191,6 +139,7 @@ fn distinct_tracks_share_table_handles_and_related_metadata_decodes() {
         })
         .collect();
     let write = library.db.begin_write().unwrap();
+
     {
         let mut table = write.open_table(TRACK_CREDITS_TABLE).unwrap();
         let encoded = encode_value(&credits("track_artist")).unwrap();
@@ -198,13 +147,12 @@ fn distinct_tracks_share_table_handles_and_related_metadata_decodes() {
             table.insert(track.id.as_str(), encoded.as_slice()).unwrap();
         }
     }
+
     write.commit().unwrap();
 
     let read = library.db.begin_read().unwrap();
     let mut reader = CreditReader::new(&read);
-    let metadata = library
-        .track_view_metadata_from_reader(&tracks, &mut reader)
-        .unwrap();
+    let metadata = library.track_view_metadata_from_reader(&tracks, &mut reader).unwrap();
     assert_eq!(metadata.tracks.len(), tracks.len());
     // One artist and album decode, one credit decode per distinct track, and
     // three table opens for the whole collection.
@@ -219,40 +167,26 @@ fn distinct_tracks_share_table_handles_and_related_metadata_decodes() {
 fn album_metadata_retains_duplicate_credits_and_counts_index_entries() {
     let (library, album, _) = fixture();
     let write = library.db.begin_write().unwrap();
+
     {
         let mut table = write.open_table(ALBUM_TRACKS_TABLE).unwrap();
         for (order, id) in ["one", "two"].into_iter().enumerate() {
-            table
-                .insert(
-                    album_track_key(&album.id, order, id).as_str(),
-                    id.as_bytes(),
-                )
-                .unwrap();
+            table.insert(album_track_key(&album.id, order, id).as_str(), id.as_bytes()).unwrap();
         }
     }
+
     write.commit().unwrap();
+
     let mut missing = album.clone();
     missing.id = "missing".into();
-    let metadata = library
-        .album_view_metadata(&[album.clone(), missing, album])
-        .unwrap();
+    let metadata = library.album_view_metadata(&[album.clone(), missing, album]).unwrap();
     assert_eq!(metadata.track_counts.get("release"), Some(&2));
     assert_eq!(metadata.track_counts.get("missing"), Some(&0));
-    assert_eq!(
-        metadata.artist_names.get("main").map(String::as_str),
-        Some("main")
-    );
-    assert_eq!(
-        metadata.artist_names.get("guest").map(String::as_str),
-        Some("guest")
-    );
+    assert_eq!(metadata.artist_names.get("main").map(String::as_str), Some("main"));
+    assert_eq!(metadata.artist_names.get("guest").map(String::as_str), Some("guest"));
     assert_eq!(
         metadata.credits,
-        vec![
-            credits("album_artist"),
-            ArtistCredits::default(),
-            credits("album_artist")
-        ]
+        vec![credits("album_artist"), ArtistCredits::default(), credits("album_artist")]
     );
 }
 
@@ -261,19 +195,13 @@ fn unused_corrupt_performer_is_read_only_when_genre_fallback_needs_it() {
     let (library, mut album, mut track) = fixture();
     corrupt(&library, "guest");
     assert_eq!(
-        library
-            .track_view_metadata(std::slice::from_ref(&track))
-            .unwrap()
-            .tracks[0]
-            .genres,
+        library.track_view_metadata(std::slice::from_ref(&track)).unwrap().tracks[0].genres,
         ["Soul"]
     );
     album.genres.clear();
     put(&library, ALBUMS_TABLE, &album.id, &album);
     track.genres = vec![" blues ".into()];
-    let metadata = library
-        .track_view_metadata(std::slice::from_ref(&track))
-        .unwrap();
+    let metadata = library.track_view_metadata(std::slice::from_ref(&track)).unwrap();
     assert_eq!(metadata.tracks[0].genres, ["Blues"]);
     assert_eq!(metadata.tracks[0].listening_genres, ["Blues"]);
     track.genres.clear();
@@ -297,23 +225,15 @@ fn legacy_credit_tables_and_missing_metadata_keep_existing_fallbacks() {
     let write = library.db.begin_write().unwrap();
     write.delete_table(TRACK_CREDITS_TABLE).unwrap();
     write.delete_table(ALBUM_CREDITS_TABLE).unwrap();
+
     write.commit().unwrap();
-    let metadata = library
-        .track_view_metadata(std::slice::from_ref(&track))
-        .unwrap();
-    assert_eq!(
-        metadata.tracks[0].credits,
-        library.track_credits(&track.id).unwrap()
-    );
+
+    let metadata = library.track_view_metadata(std::slice::from_ref(&track)).unwrap();
+    assert_eq!(metadata.tracks[0].credits, library.track_credits(&track.id).unwrap());
     assert_eq!(metadata.tracks[0].credits.display_name, "main");
     assert_eq!(metadata.tracks[0].credits.credits[0].source, "legacy");
-    let metadata = library
-        .album_view_metadata(std::slice::from_ref(&album))
-        .unwrap();
-    assert_eq!(
-        metadata.credits[0],
-        library.album_credits(&album.id).unwrap()
-    );
+    let metadata = library.album_view_metadata(std::slice::from_ref(&album)).unwrap();
+    assert_eq!(metadata.credits[0], library.album_credits(&album.id).unwrap());
     assert_eq!(metadata.credits[0].display_name, "main, guest");
     let mut missing = track;
     missing.id = "missing".into();
@@ -337,22 +257,13 @@ fn related_metadata_and_credits_share_the_same_read_snapshot() {
     updated.display_name = "Updated credits".into();
     put(&library, TRACK_CREDITS_TABLE, &track.id, &updated);
     let metadata = library
-        .track_view_metadata_from_reader(
-            std::slice::from_ref(&track),
-            &mut CreditReader::new(&read),
-        )
+        .track_view_metadata_from_reader(std::slice::from_ref(&track), &mut CreditReader::new(&read))
         .unwrap();
-    assert_eq!(
-        metadata.album_titles.get("release").map(String::as_str),
-        Some("Release")
-    );
+    assert_eq!(metadata.album_titles.get("release").map(String::as_str), Some("Release"));
     assert_eq!(metadata.tracks[0].credits.display_name, "main feat. guest");
     assert_eq!(metadata.tracks[0].genres, ["Soul"]);
     let latest = library.track_view_metadata(&[track]).unwrap();
-    assert_eq!(
-        latest.album_titles.get("release").map(String::as_str),
-        Some("Updated")
-    );
+    assert_eq!(latest.album_titles.get("release").map(String::as_str), Some("Updated"));
     assert_eq!(latest.tracks[0].credits.display_name, "Updated credits");
     assert_eq!(latest.tracks[0].genres, ["Techno"]);
 }

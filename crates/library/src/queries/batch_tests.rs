@@ -10,11 +10,7 @@ use crate::Library;
 fn library() -> Library {
     Library {
         roots: Vec::new(),
-        db: Arc::new(
-            Database::builder()
-                .create_with_backend(redb::backends::InMemoryBackend::new())
-                .unwrap(),
-        ),
+        db: Arc::new(Database::builder().create_with_backend(redb::backends::InMemoryBackend::new()).unwrap()),
         cache_generation: Arc::new(AtomicU64::new(crate::next_catalog_generation())),
         metadata_generation: Arc::new(AtomicU64::new(crate::next_catalog_generation())),
         browse_projection: Arc::new(Default::default()),
@@ -46,21 +42,19 @@ fn track(id: &str) -> Track {
 
 fn store(library: &Library, tracks: &[Track]) {
     let write = library.db.begin_write().unwrap();
+
     {
         let mut table = write.open_table(TRACKS_TABLE).unwrap();
         for track in tracks {
-            table
-                .insert(track.id.as_str(), encode_value(track).unwrap().as_slice())
-                .unwrap();
+            table.insert(track.id.as_str(), encode_value(track).unwrap().as_slice()).unwrap();
         }
     }
+
     write.commit().unwrap();
 }
 
 fn previous_lookup(library: &Library, ids: &[String]) -> Vec<Track> {
-    ids.iter()
-        .filter_map(|id| library.get_track(id).ok().flatten())
-        .collect()
+    ids.iter().filter_map(|id| library.get_track(id).ok().flatten()).collect()
 }
 
 fn assert_parity(library: &Library, ids: &[String]) {
@@ -95,17 +89,15 @@ fn collection_batch_skips_corrupt_rows_without_changing_strict_queue_reads() {
     let library = library();
     store(&library, &[track("first"), track("last")]);
     let write = library.db.begin_write().unwrap();
+
     {
         let mut table = write.open_table(TRACKS_TABLE).unwrap();
         table.insert("corrupt", &[0xff, 0x42][..]).unwrap();
-        table
-            .insert(
-                "alias",
-                encode_value(&track("payload-id")).unwrap().as_slice(),
-            )
-            .unwrap();
+        table.insert("alias", encode_value(&track("payload-id")).unwrap().as_slice()).unwrap();
     }
+
     write.commit().unwrap();
+
     let ids: Vec<String> = ["first", "corrupt", "absent", "alias", "last", "corrupt"]
         .into_iter()
         .map(String::from)
@@ -130,7 +122,9 @@ fn collection_batch_retains_empty_results_for_unavailable_track_tables() {
         .unwrap()
         .insert("wrong-type", 1)
         .unwrap();
+
     write.commit().unwrap();
+
     assert_parity(&library, &["wrong-type".into(), "wrong-type".into()]);
 }
 
@@ -139,19 +133,13 @@ fn collection_batch_reads_fresh_data_on_each_request() {
     let library = library();
     let ids = vec!["track".into()];
     store(&library, &[track("track")]);
-    assert_eq!(
-        library.tracks_by_ids_best_effort(&ids)[0].title,
-        "Title track"
-    );
+    assert_eq!(library.tracks_by_ids_best_effort(&ids)[0].title, "Title track");
 
     let mut updated = track("track");
     updated.title = "Updated title".into();
     store(&library, &[updated]);
     assert_parity(&library, &ids);
-    assert_eq!(
-        library.tracks_by_ids_best_effort(&ids)[0].title,
-        "Updated title"
-    );
+    assert_eq!(library.tracks_by_ids_best_effort(&ids)[0].title, "Updated title");
 }
 
 #[test]
@@ -168,12 +156,8 @@ fn collection_batch_matches_get_track_cancellation_behavior() {
 #[test]
 fn collection_batch_matches_previous_lookup_for_large_mixed_collections() {
     let library = library();
-    let tracks: Vec<_> = (0..128)
-        .map(|index| track(&format!("track-{index}")))
-        .collect();
+    let tracks: Vec<_> = (0..128).map(|index| track(&format!("track-{index}"))).collect();
     store(&library, &tracks);
-    let ids: Vec<_> = (0..1_024)
-        .map(|index| format!("track-{}", (index * 37) % 160))
-        .collect();
+    let ids: Vec<_> = (0..1_024).map(|index| format!("track-{}", (index * 37) % 160)).collect();
     assert_parity(&library, &ids);
 }

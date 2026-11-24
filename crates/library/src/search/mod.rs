@@ -1,10 +1,11 @@
 //! Typo-tolerant search over catalog names. Browse pagination keeps its existing
 //! literal filtering; ranked search must consider matches before applying limits.
-mod matcher;
-pub use matcher::{normalize_library_search, LibrarySearchQuery};
 
+mod matcher;
 #[cfg(test)]
 mod tests;
+
+pub use matcher::{normalize_library_search, LibrarySearchQuery};
 
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
@@ -14,9 +15,8 @@ use parking_lot::Mutex;
 use redb::ReadableTable;
 
 use crate::storage::{
-    decode_value, prefix_key, split_key_last, ALBUMS_BY_NAME_TABLE, ALBUMS_TABLE,
-    ARTISTS_BY_NAME_TABLE, ARTISTS_TABLE, ARTIST_ALBUMS_TABLE, KEY_SEP, TRACKS_BY_NAME_TABLE,
-    TRACKS_TABLE,
+    decode_value, prefix_key, split_key_last, ALBUMS_BY_NAME_TABLE, ALBUMS_TABLE, ARTISTS_BY_NAME_TABLE, ARTISTS_TABLE, ARTIST_ALBUMS_TABLE, KEY_SEP,
+    TRACKS_BY_NAME_TABLE, TRACKS_TABLE,
 };
 use crate::{Library, LibraryError};
 
@@ -39,9 +39,7 @@ fn billed_cache_fits(ids: &HashSet<String>) -> bool {
     ids.len() <= MAX_BILLED_CACHE_IDS
         && ids
             .iter()
-            .fold(ids.capacity().saturating_mul(64), |bytes, id| {
-                bytes.saturating_add(id.capacity())
-            })
+            .fold(ids.capacity().saturating_mul(64), |bytes, id| bytes.saturating_add(id.capacity()))
             <= MAX_BILLED_CACHE_BYTES
 }
 
@@ -68,14 +66,11 @@ impl Library {
         (self.catalog_generation(), self.metadata_revision())
     }
 
-    fn search_billed_artist_ids(
-        &self,
-        read: &redb::ReadTransaction,
-        revision: (u64, u64),
-    ) -> Result<Arc<HashSet<String>>, LibraryError> {
+    fn search_billed_artist_ids(&self, read: &redb::ReadTransaction, revision: (u64, u64)) -> Result<Arc<HashSet<String>>, LibraryError> {
         if self.search_revision() != revision {
             return self.billed_artist_ids_from_read(read).map(Arc::new);
         }
+
         // Clones share this single bounded entry and coalesce cold builds.
         let mut cached = self.search_state.billed.lock();
         if self.search_revision() == revision {
@@ -83,6 +78,7 @@ impl Library {
                 return Ok(Arc::clone(&entry.ids));
             }
         }
+
         let ids = Arc::new(self.billed_artist_ids_from_read(read)?);
         // A writer may have committed while this snapshot was being read.
         // Never label an older snapshot with the writer's newer revision.
@@ -92,20 +88,20 @@ impl Library {
                 ids: Arc::clone(&ids),
             });
         }
+
         Ok(ids)
     }
 
     /// Scan the existing name indexes, decoding only matching catalog records.
     /// Scores include performing credits already present in those indexes.
     /// No candidate cap: a late exact match must outrank earlier fuzzy matches.
-    pub fn search_candidates(
-        &self,
-        query: &LibrarySearchQuery,
-    ) -> Result<SearchCandidates, LibraryError> {
+    pub fn search_candidates(&self, query: &LibrarySearchQuery) -> Result<SearchCandidates, LibraryError> {
         let mut candidates = SearchCandidates::default();
+
         if query.is_empty() {
             return Ok(candidates);
         }
+
         // Capture freshness before opening the snapshot, not after: an old
         // reader must never populate the cache for a newer committed revision.
         let revision = self.search_revision();
@@ -119,24 +115,20 @@ impl Library {
             if !billed.contains(id) {
                 continue;
             }
+
             let score = query.score(name);
             if score == 0 {
                 continue;
             }
+
             let prefix = prefix_key(id);
             let end = format!("{prefix}\u{10ffff}");
-            if artist_albums
-                .range(prefix.as_str()..end.as_str())?
-                .next()
-                .transpose()?
-                .is_none()
-            {
+            if artist_albums.range(prefix.as_str()..end.as_str())?.next().transpose()?.is_none() {
                 continue;
             }
+
             if let Some(value) = artists.get(id)? {
-                candidates
-                    .artists
-                    .push((decode_value(value.value())?, score));
+                candidates.artists.push((decode_value(value.value())?, score));
             }
         }
 
@@ -147,14 +139,14 @@ impl Library {
             let [artist, _year, title, id] = fields.as_slice() else {
                 return Err(LibraryError::KeyParse(key.value().to_owned()));
             };
+
             let score = query.score(&format!("{title} {artist}"));
             if score == 0 {
                 continue;
             }
+
             if let Some(value) = albums.get(*id)? {
-                candidates
-                    .albums
-                    .push((decode_value(value.value())?, score));
+                candidates.albums.push((decode_value(value.value())?, score));
             }
         }
 
@@ -165,24 +157,22 @@ impl Library {
             let [artist, album, _disc, _number, title, id] = fields.as_slice() else {
                 return Err(LibraryError::KeyParse(key.value().to_owned()));
             };
+
             // IDs, years and track/disc ordering numbers are not search terms.
             let score = query.score(&format!("{title} {artist} {album}"));
             if score == 0 {
                 continue;
             }
+
             if let Some(value) = tracks.get(*id)? {
-                candidates
-                    .tracks
-                    .push((decode_value(value.value())?, score));
+                candidates.tracks.push((decode_value(value.value())?, score));
             }
         }
+
         Ok(candidates)
     }
 
-    pub fn search_metadata(
-        &self,
-        candidates: &SearchCandidates,
-    ) -> Result<SearchMetadata, LibraryError> {
+    pub fn search_metadata(&self, candidates: &SearchCandidates) -> Result<SearchMetadata, LibraryError> {
         let read = self.db.begin_read()?;
         let mut metadata = SearchMetadata::default();
         let artist_ids: HashSet<_> = candidates
@@ -199,11 +189,8 @@ impl Library {
                 metadata.artist_names.insert(id.clone(), artist.name);
             }
         }
-        let album_ids: HashSet<_> = candidates
-            .tracks
-            .iter()
-            .map(|(track, _)| &track.album_id)
-            .collect();
+
+        let album_ids: HashSet<_> = candidates.tracks.iter().map(|(track, _)| &track.album_id).collect();
         let albums = read.open_table(ALBUMS_TABLE)?;
         for id in album_ids {
             self.check_read_cancelled()?;
@@ -212,18 +199,21 @@ impl Library {
                 metadata.album_titles.insert(id.clone(), album.title);
             }
         }
+
         for (album, _) in &candidates.albums {
             self.check_read_cancelled()?;
             metadata
                 .album_artist_displays
                 .push(self.album_credits_from_read(&read, &album.id)?.display_name);
         }
+
         for (track, _) in &candidates.tracks {
             self.check_read_cancelled()?;
             metadata
                 .track_artist_displays
                 .push(self.track_credits_from_read(&read, &track.id)?.display_name);
         }
+
         Ok(metadata)
     }
 }

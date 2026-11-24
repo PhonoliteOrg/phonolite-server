@@ -2,35 +2,33 @@
 /// event identities keep their original values.
 pub fn genre_display_label(value: &str) -> String {
     let mut label = String::with_capacity(value.len());
-    let mut word = String::new();
-    for ch in value
-        .split_whitespace()
-        .collect::<Vec<_>>()
-        .join(" ")
-        .chars()
-    {
-        if ch.is_whitespace() || "-‐‑–—/&,;|()[]{}:".contains(ch) {
-            label.push_str(&capitalize_word(&word));
-            word.clear();
-            label.push(ch);
-        } else {
-            word.push(ch);
+    for (index, token) in value.split_whitespace().enumerate() {
+        if index > 0 {
+            label.push(' ');
         }
+
+        let mut start = 0;
+        for (offset, separator) in token.match_indices(|ch: char| "-‐‑–—/&,;|()[]{}:".contains(ch)) {
+            label.push_str(&capitalize_word(&token[start..offset]));
+            label.push_str(separator);
+            start = offset + separator.len();
+        }
+
+        label.push_str(&capitalize_word(&token[start..]));
     }
-    label.push_str(&capitalize_word(&word));
+
     label
 }
 
 fn capitalize_word(value: &str) -> String {
     let lower = value.to_lowercase();
     match lower.as_str() {
-        "edm" | "idm" | "ebm" | "aor" | "mpb" | "ost" | "ccm" | "nwobhm" | "uk" | "us" | "dj" => {
-            return lower.to_uppercase()
-        }
+        "edm" | "idm" | "ebm" | "aor" | "mpb" | "ost" | "ccm" | "nwobhm" | "uk" | "us" | "dj" => return lower.to_uppercase(),
         "dnb" => return "DnB".to_string(),
         "rnb" => return "RnB".to_string(),
         _ => {}
     }
+
     let mut capitalized = false;
     let mut word = String::with_capacity(value.len());
     for ch in lower.chars() {
@@ -41,6 +39,7 @@ fn capitalize_word(value: &str) -> String {
             word.push(ch);
         }
     }
+
     word
 }
 
@@ -59,10 +58,7 @@ mod tests {
             ("uk garage", "UK Garage"),
             ("j-pop; k-pop", "J-Pop; K-Pop"),
             ("post‐rock / nu-metal", "Post‐Rock / Nu-Metal"),
-            (
-                "électronique (música clásica)",
-                "Électronique (Música Clásica)",
-            ),
+            ("électronique (música clásica)", "Électronique (Música Clásica)"),
             ("2-step", "2-Step"),
             ("東京", "東京"),
             (" ", ""),

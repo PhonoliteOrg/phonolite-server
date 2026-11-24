@@ -1,5 +1,6 @@
 //! Portable metadata, independent of database layout and absolute music paths.
 //! Imported catalogs remain separate from playable media and are retried by scans.
+
 use std::collections::{BTreeMap, HashMap, HashSet};
 
 use common::{artist_identity_key, Album, Artist, ArtistCredits, Track};
@@ -52,21 +53,16 @@ pub struct RestoreReport {
 }
 
 fn json_error(err: impl std::fmt::Display) -> LibraryError {
-    LibraryError::Io(std::io::Error::new(
-        std::io::ErrorKind::InvalidData,
-        err.to_string(),
-    ))
+    LibraryError::Io(std::io::Error::new(std::io::ErrorKind::InvalidData, err.to_string()))
 }
 
-fn records<T: DeserializeOwned>(
-    read: &ReadTransaction,
-    def: TableDefinition<&str, &[u8]>,
-) -> Result<BTreeMap<String, T>, LibraryError> {
+fn records<T: DeserializeOwned>(read: &ReadTransaction, def: TableDefinition<&str, &[u8]>) -> Result<BTreeMap<String, T>, LibraryError> {
     let table = match read.open_table(def) {
         Ok(table) => table,
         Err(TableError::TableDoesNotExist(_)) => return Ok(BTreeMap::new()),
         Err(err) => return Err(err.into()),
     };
+
     let result = table
         .iter()?
         .map(|entry| {
@@ -83,6 +79,7 @@ pub(super) fn retained(read: &ReadTransaction) -> Result<Vec<CatalogBackup>, Lib
         Err(TableError::TableDoesNotExist(_)) => return Ok(Vec::new()),
         Err(err) => return Err(err.into()),
     };
+
     let result = table
         .iter()?
         .map(|entry| {
@@ -105,21 +102,21 @@ impl Library {
         discard_retained(&write)?;
         self.check_cancelled()?;
         write.commit_cancellable(&self.cancellation)?;
+
         Ok(())
     }
 
-    pub fn preview_metadata(
-        &self,
-        catalogs: &[CatalogBackup],
-    ) -> Result<RestoreReport, LibraryError> {
+    pub fn preview_metadata(&self, catalogs: &[CatalogBackup]) -> Result<RestoreReport, LibraryError> {
         let _scan = crate::indexing::scan_lock(&self.cancellation)?;
         let write = crate::begin_write_cancellable(&self.db, &self.cancellation)?;
         // Dropping the transaction rolls back every proposed field change.
         let count = import_resolutions(&write, catalogs)?;
         let mut report = apply(&write, catalogs)?;
         report.restored_credit_resolutions = count;
+
         Ok(report)
     }
+
     /// A single redb read transaction gives a consistent metadata snapshot.
     /// Retained imports are included so temporarily absent music is not lost.
     pub fn export_metadata(&self) -> Result<Vec<CatalogBackup>, LibraryError> {
@@ -131,22 +128,18 @@ impl Library {
         let track_credits = records::<ArtistCredits>(&read, TRACK_CREDITS_TABLE)?;
         let mut tracks: HashMap<String, Vec<BackupTrack>> = HashMap::new();
         for (id, track) in records::<Track>(&read, TRACKS_TABLE)? {
-            tracks
-                .entry(track.album_id.clone())
-                .or_default()
-                .push(BackupTrack {
-                    track,
-                    credits: track_credits.get(&id).cloned().unwrap_or_default(),
-                });
+            tracks.entry(track.album_id.clone()).or_default().push(BackupTrack {
+                track,
+                credits: track_credits.get(&id).cloned().unwrap_or_default(),
+            });
         }
+
         let mut identities = BTreeMap::new();
         match read.open_table(ALBUM_SOURCE_IDENTITY_TABLE) {
             Ok(table) => {
                 for entry in table.iter()? {
                     let (key, value) = entry?;
-                    if let Ok(identity) =
-                        serde_json::from_slice::<AlbumSourceIdentity>(value.value())
-                    {
+                    if let Ok(identity) = serde_json::from_slice::<AlbumSourceIdentity>(value.value()) {
                         identities.insert(key.value().to_owned(), identity);
                     }
                 }
@@ -154,6 +147,7 @@ impl Library {
             Err(TableError::TableDoesNotExist(_)) => {}
             Err(err) => return Err(err.into()),
         }
+
         let mut catalog = CatalogBackup {
             artists: artists.into_values().collect(),
             albums: Vec::new(),
@@ -170,27 +164,23 @@ impl Library {
                 provider_identity: identities.remove(&id),
             });
         }
+
         let mut catalogs = vec![catalog];
         catalogs.extend(retained(&read)?);
+
         Ok(catalogs)
     }
 
     /// Additive and idempotent. The archive and field changes commit together.
     /// No paths, media IDs, local credits, or source file tags are overwritten.
-    pub fn restore_metadata(
-        &self,
-        catalogs: &[CatalogBackup],
-    ) -> Result<RestoreReport, LibraryError> {
+    pub fn restore_metadata(&self, catalogs: &[CatalogBackup]) -> Result<RestoreReport, LibraryError> {
         self.restore_metadata_observing_commits(catalogs, || {})
     }
 
-    fn restore_metadata_observing_commits(
-        &self,
-        catalogs: &[CatalogBackup],
-        mut after_commit: impl FnMut(),
-    ) -> Result<RestoreReport, LibraryError> {
+    fn restore_metadata_observing_commits(&self, catalogs: &[CatalogBackup], mut after_commit: impl FnMut()) -> Result<RestoreReport, LibraryError> {
         let _scan = crate::indexing::scan_lock(&self.cancellation)?;
         let write = crate::begin_write_cancellable(&self.db, &self.cancellation)?;
+
         {
             let mut table = write.open_table(RETAINED)?;
             for catalog in catalogs {
@@ -199,6 +189,7 @@ impl Library {
                 table.insert(key.as_str(), bytes.as_slice())?;
             }
         }
+
         let count = import_resolutions(&write, catalogs)?;
         let mut report = apply(&write, catalogs)?;
         self.check_cancelled()?;
@@ -209,7 +200,16 @@ impl Library {
         if count > 0 {
             // Use the normal source-driven rebuild for restored collaboration
             // repairs. Explicit local credit tags retain their normal precedence.
-            match crate::indexing::scan_locked(&self.roots, &self.db, false, None, std::time::Instant::now(), None, &self.cancellation, self.tag_reader.as_ref()) {
+            match crate::indexing::scan_locked(
+                &self.roots,
+                &self.db,
+                false,
+                None,
+                std::time::Instant::now(),
+                None,
+                &self.cancellation,
+                self.tag_reader.as_ref(),
+            ) {
                 Ok(_) => {
                     self.catalog_changed();
                     after_commit();
@@ -229,20 +229,22 @@ impl Library {
                             report.ambiguous_albums = current.ambiguous_albums;
                             report.library_albums_without_backup = current.library_albums_without_backup;
                         }
-                        Err(err) => report.warnings.push(format!("Metadata was restored, but refreshing report counts stopped: {err}.")),
+                        Err(err) => report
+                            .warnings
+                            .push(format!("Metadata was restored, but refreshing report counts stopped: {err}.")),
                     }
-                },
-                Err(err) => report.warnings.push(format!("Metadata was restored, but rebuilding artist credits failed: {err}. Retry a library scan.")),
+                }
+                Err(err) => report.warnings.push(format!(
+                    "Metadata was restored, but rebuilding artist credits failed: {err}. Retry a library scan."
+                )),
             }
         }
+
         Ok(report)
     }
 }
 
-fn import_resolutions(
-    write: &WriteTransaction,
-    catalogs: &[CatalogBackup],
-) -> Result<usize, LibraryError> {
+fn import_resolutions(write: &WriteTransaction, catalogs: &[CatalogBackup]) -> Result<usize, LibraryError> {
     let mut table = write.open_table(DISPLAY_CREDIT_RESOLUTIONS)?;
     let mut count = 0;
     for catalog in catalogs {
@@ -253,44 +255,34 @@ fn import_resolutions(
             {
                 continue;
             }
+
             table.insert(key.as_str(), encode_value(resolution)?.as_slice())?;
             count += 1;
         }
     }
+
     if count > 0 {
-        write.open_table(META_TABLE)?.insert(
-            crate::indexing::DISPLAY_CREDIT_RESOLUTIONS_DIRTY,
-            &[1u8][..],
-        )?;
+        write
+            .open_table(META_TABLE)?
+            .insert(crate::indexing::DISPLAY_CREDIT_RESOLUTIONS_DIRTY, &[1u8][..])?;
     }
+
     Ok(count)
 }
 
 fn text_key(value: &str) -> String {
-    value
-        .split_whitespace()
-        .collect::<Vec<_>>()
-        .join(" ")
-        .to_lowercase()
+    value.split_whitespace().collect::<Vec<_>>().join(" ").to_lowercase()
 }
 
 fn album_key(album: &Album) -> (String, Option<i32>, Vec<String>) {
-    let mut artists = album
-        .artist_names
-        .iter()
-        .map(|name| artist_identity_key(name))
-        .collect::<Vec<_>>();
+    let mut artists = album.artist_names.iter().map(|name| artist_identity_key(name)).collect::<Vec<_>>();
     artists.sort();
     (text_key(&album.title), album.year, artists)
 }
 
 fn sort_tracks(tracks: &mut [BackupTrack]) {
     tracks.sort_by(|a, b| {
-        (a.track.disc_no, a.track.track_no, text_key(&a.track.title)).cmp(&(
-            b.track.disc_no,
-            b.track.track_no,
-            text_key(&b.track.title),
-        ))
+        (a.track.disc_no, a.track.track_no, text_key(&a.track.title)).cmp(&(b.track.disc_no, b.track.track_no, text_key(&b.track.title)))
     });
 }
 
@@ -316,6 +308,7 @@ fn fill_text(target: &mut Option<String>, source: &Option<String>) -> bool {
             return true;
         }
     }
+
     false
 }
 
@@ -324,14 +317,12 @@ fn fill_genres(target: &mut Vec<String>, source: &[String]) -> bool {
         crate::normalization::merge_genres(target, source);
         return !target.is_empty();
     }
+
     false
 }
 
 /// Works on the live restore transaction or on a staged scan transaction.
-pub(super) fn apply(
-    write: &WriteTransaction,
-    catalogs: &[CatalogBackup],
-) -> Result<RestoreReport, LibraryError> {
+pub(super) fn apply(write: &WriteTransaction, catalogs: &[CatalogBackup]) -> Result<RestoreReport, LibraryError> {
     let mut report = RestoreReport::default();
     let mut artists = write.open_table(ARTISTS_TABLE)?;
     let mut artist_ids: HashMap<String, Vec<String>> = HashMap::new();
@@ -343,23 +334,23 @@ pub(super) fn apply(
             .or_default()
             .push(id.value().to_owned());
     }
+
     let mut albums = write.open_table(ALBUMS_TABLE)?;
     let mut tracks = write.open_table(TRACKS_TABLE)?;
     let mut by_album: HashMap<String, Vec<BackupTrack>> = HashMap::new();
     for entry in tracks.iter()? {
         let (_, value) = entry?;
         let track: Track = decode_value(value.value())?;
-        by_album
-            .entry(track.album_id.clone())
-            .or_default()
-            .push(BackupTrack {
-                track,
-                credits: ArtistCredits::default(),
-            });
+        by_album.entry(track.album_id.clone()).or_default().push(BackupTrack {
+            track,
+            credits: ArtistCredits::default(),
+        });
     }
+
     for tracks in by_album.values_mut() {
         sort_tracks(tracks);
     }
+
     let local = write.open_table(LOCAL_ALBUMS)?;
     let mut album_ids: HashMap<_, Vec<Album>> = HashMap::new();
     for entry in albums.iter()? {
@@ -372,6 +363,7 @@ pub(super) fn apply(
             .unwrap_or(album.clone());
         album_ids.entry(album_key(&source)).or_default().push(album);
     }
+
     let mut matched_albums = HashSet::new();
     let mut seen_artists = HashSet::new();
     let mut seen_albums = HashSet::new();
@@ -380,15 +372,13 @@ pub(super) fn apply(
         for saved in &catalog.artists {
             // Repeated retained snapshots must not inflate the report.
             let identity = artist_identity_key(&saved.name);
-            let candidates = artist_ids
-                .get(&identity)
-                .map(Vec::as_slice)
-                .unwrap_or_default();
+            let candidates = artist_ids.get(&identity).map(Vec::as_slice).unwrap_or_default();
             let count = seen_artists.insert(identity);
             let [id] = candidates else {
                 report.unmatched_artists += usize::from(count);
                 continue;
             };
+
             report.matched_artists += usize::from(count);
             let mut artist: Artist = decode_value(artists.get(id.as_str())?.unwrap().value())?;
             let mut changed = fill_text(&mut artist.summary, &saved.summary);
@@ -400,6 +390,7 @@ pub(super) fn apply(
                 report.updated_artists += 1;
             }
         }
+
         for saved in &catalog.albums {
             let mut saved_tracks = saved.tracks.clone();
             sort_tracks(&mut saved_tracks);
@@ -407,25 +398,19 @@ pub(super) fn apply(
             let candidates = album_ids.get(&key).map(Vec::as_slice).unwrap_or_default();
             let mut candidates = candidates
                 .iter()
-                .filter(|album| {
-                    by_album
-                        .get(&album.id)
-                        .is_some_and(|tracks| same_tracks(&saved_tracks, tracks))
-                })
+                .filter(|album| by_album.get(&album.id).is_some_and(|tracks| same_tracks(&saved_tracks, tracks)))
                 .collect::<Vec<_>>();
             if candidates.len() > 1 {
                 let hints = candidates
                     .iter()
                     .copied()
-                    .filter(|album| {
-                        relative_hint(&album.folder_relpath)
-                            == relative_hint(&saved.source.folder_relpath)
-                    })
+                    .filter(|album| relative_hint(&album.folder_relpath) == relative_hint(&saved.source.folder_relpath))
                     .collect::<Vec<_>>();
                 if hints.len() == 1 {
                     candidates = hints;
                 }
             }
+
             let unique = seen_albums.insert((saved.source.id.clone(), key));
             let [candidate] = candidates.as_slice() else {
                 if unique {
@@ -435,30 +420,29 @@ pub(super) fn apply(
                         report.ambiguous_albums += 1;
                     }
                 }
+
                 continue;
             };
+
             report.matched_albums += usize::from(unique);
             matched_albums.insert(candidate.id.clone());
-            let mut album: Album =
-                decode_value(albums.get(candidate.id.as_str())?.unwrap().value())?;
+            let mut album: Album = decode_value(albums.get(candidate.id.as_str())?.unwrap().value())?;
             let mut changed = fill_text(&mut album.summary, &saved.metadata.summary);
             changed |= fill_genres(&mut album.genres, &saved.metadata.genres);
             if changed {
                 albums.insert(album.id.as_str(), encode_value(&album)?.as_slice())?;
                 report.updated_albums += 1;
             }
+
             // Proof is still checked by the normal source-context reader.
             if let Some(identity) = &saved.provider_identity {
                 if identity.validate().is_ok() && identities.get(album.id.as_str())?.is_none() {
-                    identities.insert(
-                        album.id.as_str(),
-                        serde_json::to_vec(identity).map_err(json_error)?.as_slice(),
-                    )?;
+                    identities.insert(album.id.as_str(), serde_json::to_vec(identity).map_err(json_error)?.as_slice())?;
                 }
             }
+
             for (source, target) in saved_tracks.iter().zip(&by_album[&album.id]) {
-                let mut track: Track =
-                    decode_value(tracks.get(target.track.id.as_str())?.unwrap().value())?;
+                let mut track: Track = decode_value(tracks.get(target.track.id.as_str())?.unwrap().value())?;
                 if fill_genres(&mut track.genres, &source.track.genres) {
                     tracks.insert(track.id.as_str(), encode_value(&track)?.as_slice())?;
                     report.updated_tracks += 1;
@@ -466,6 +450,7 @@ pub(super) fn apply(
             }
         }
     }
+
     report.library_albums_without_backup = albums.len()? as usize - matched_albums.len();
     // Recompute cached completeness in this same transaction.
     let mut stats = crate::AlbumMetadataStats::default();
@@ -475,19 +460,22 @@ pub(super) fn apply(
         stats.total += 1;
         stats.completed += usize::from(album.has_enriched_metadata());
     }
+
     write
         .open_table(META_TABLE)?
         .insert(META_ALBUM_METADATA_KEY, encode_value(&stats)?.as_slice())?;
+
     Ok(report)
 }
 
 #[cfg(test)]
 mod shutdown_tests {
-    use super::*;
     use std::sync::{
         atomic::{AtomicBool, Ordering},
         Arc,
     };
+
+    use super::*;
 
     #[test]
     fn cancellation_after_restore_or_credit_commit_keeps_a_successful_report() {
@@ -498,14 +486,9 @@ mod shutdown_tests {
                     .unwrap(),
             );
             let flag = Arc::new(AtomicBool::new(false));
-            let library = Library::load_or_scan_with_db_and_progress_cancellable(
-                Vec::new(),
-                db,
-                &|_| {},
-                flag.clone(),
-            )
-            .unwrap()
-            .0;
+            let library = Library::load_or_scan_with_db_and_progress_cancellable(Vec::new(), db, &|_| {}, flag.clone())
+                .unwrap()
+                .0;
             let mut catalog = CatalogBackup::default();
             let credits = ArtistCredits {
                 display_name: "Earth, Wind, Fire".into(),
@@ -526,18 +509,14 @@ mod shutdown_tests {
                     if committed == cancel_after_commit {
                         flag.store(true, Ordering::Release);
                     }
+
                     committed += 1;
                 })
                 .unwrap();
             assert_eq!(report.restored_credit_resolutions, 1);
             assert!(!report.warnings.is_empty());
             let read = library.db.begin_read().unwrap();
-            assert!(read
-                .open_table(DISPLAY_CREDIT_RESOLUTIONS)
-                .unwrap()
-                .get(key.as_str())
-                .unwrap()
-                .is_some());
+            assert!(read.open_table(DISPLAY_CREDIT_RESOLUTIONS).unwrap().get(key.as_str()).unwrap().is_some());
             assert_eq!(committed, cancel_after_commit + 1);
         }
     }

@@ -1,5 +1,6 @@
 //! Disposable artist-browser indexes. Full biographies/release graphs never
 //! enter this read model. Source catalog tables remain authoritative.
+
 use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicU64, Ordering};
 
@@ -9,9 +10,8 @@ use redb::{ReadableTable, TableDefinition, TableError, WriteTransaction};
 use serde::{Deserialize, Serialize};
 
 use crate::storage::{
-    decode_value, encode_value, prefix_key, split_key_last, ALBUMS_TABLE, ALBUM_CREDITS_TABLE,
-    ALBUM_TRACKS_TABLE, ARTISTS_BY_NAME_TABLE, ARTISTS_TABLE, ARTIST_ALBUMS_TABLE, TRACKS_TABLE,
-    TRACK_CREDITS_TABLE,
+    decode_value, encode_value, prefix_key, split_key_last, ALBUMS_TABLE, ALBUM_CREDITS_TABLE, ALBUM_TRACKS_TABLE, ARTISTS_BY_NAME_TABLE,
+    ARTISTS_TABLE, ARTIST_ALBUMS_TABLE, TRACKS_TABLE, TRACK_CREDITS_TABLE,
 };
 use crate::{Library, LibraryError};
 
@@ -62,10 +62,7 @@ impl ProjectionState {
 
 /// Called within the same transaction as a metadata update. A table created
 /// before the first materialization is harmless: the full build replaces it.
-pub(super) fn refresh_artist(
-    transaction: &WriteTransaction,
-    artist: &Artist,
-) -> Result<(), LibraryError> {
+pub(super) fn refresh_artist(transaction: &WriteTransaction, artist: &Artist) -> Result<(), LibraryError> {
     let mut values = transaction.open_table(VALUES)?;
     let summary = values
         .get(artist.id.as_str())?
@@ -78,17 +75,14 @@ pub(super) fn refresh_artist(
         let bytes = encode_value(&summary)?;
         values.insert(artist.id.as_str(), bytes.as_slice())?;
     }
+
     Ok(())
 }
 
 impl Library {
     /// Exact total and stable name ordering without recomputing credits or
     /// loading full artist/release objects for each requested page.
-    pub fn artist_browse_page(
-        &self,
-        limit: usize,
-        offset: usize,
-    ) -> Result<(Vec<ArtistBrowseSummary>, usize), LibraryError> {
+    pub fn artist_browse_page(&self, limit: usize, offset: usize) -> Result<(Vec<ArtistBrowseSummary>, usize), LibraryError> {
         self.check_read_cancelled()?;
         self.ensure_browse_projection()?;
         let read = self.db.begin_read()?;
@@ -104,6 +98,7 @@ impl Library {
                 result.push(decode_value(value.value())?);
             }
         }
+
         Ok((result, total))
     }
 
@@ -111,16 +106,21 @@ impl Library {
         if self.browse_projection.generation.load(Ordering::Acquire) == self.catalog_generation() {
             return Ok(());
         }
+
         let _build = loop {
             self.check_cancelled()?;
+
             if let Some(guard) = self.browse_projection.build.try_lock() {
                 break guard;
             }
+
             std::thread::sleep(std::time::Duration::from_millis(10));
         };
+
         if self.browse_projection.generation.load(Ordering::Acquire) == self.catalog_generation() {
             return Ok(());
         }
+
         self.check_cancelled()?;
         let generation = self.catalog_generation();
         let write = crate::begin_write_cancellable(&self.db, &self.cancellation)?;
@@ -128,6 +128,7 @@ impl Library {
         write.delete_table(NAMES)?;
         write.delete_table(VALUES)?;
         write.delete_table(ELIGIBLE)?;
+
         {
             // Eligibility is staged on disk instead of retaining every billed
             // ID or complete source credit graph in server memory.
@@ -140,6 +141,7 @@ impl Library {
                     eligible.insert(id.as_str(), 0)?;
                 }
             }
+
             match source.open_table(TRACK_CREDITS_TABLE) {
                 Ok(credits) => {
                     for entry in credits.iter()? {
@@ -163,6 +165,7 @@ impl Library {
                 }
                 Err(error) => return Err(error.into()),
             }
+
             let artists = source.open_table(ARTISTS_TABLE)?;
             let relationships = source.open_table(ARTIST_ALBUMS_TABLE)?;
             let mut names = write.open_table(NAMES)?;
@@ -174,16 +177,13 @@ impl Library {
                 if eligible.get(id)?.is_none() {
                     continue;
                 }
+
                 let start = prefix_key(id);
                 let end = format!("{start}\u{10ffff}");
-                if relationships
-                    .range(start.as_str()..end.as_str())?
-                    .next()
-                    .transpose()?
-                    .is_none()
-                {
+                if relationships.range(start.as_str()..end.as_str())?.next().transpose()?.is_none() {
                     continue;
                 }
+
                 if let Some(value) = artists.get(id)? {
                     let artist: Artist = decode_value(value.value())?;
                     let bytes = encode_value(&ArtistBrowseSummary::from(&artist))?;
@@ -192,23 +192,19 @@ impl Library {
                 }
             }
         }
+
         self.aggregate_browse_counts(&write, &source)?;
         write.delete_table(ELIGIBLE)?;
         self.check_cancelled()?;
         write.commit_cancellable(&self.cancellation)?;
         if self.catalog_generation() == generation {
-            self.browse_projection
-                .generation
-                .store(generation, Ordering::Release);
+            self.browse_projection.generation.store(generation, Ordering::Release);
         }
+
         Ok(())
     }
 
-    fn aggregate_browse_counts(
-        &self,
-        write: &WriteTransaction,
-        source: &redb::ReadTransaction,
-    ) -> Result<(), LibraryError> {
+    fn aggregate_browse_counts(&self, write: &WriteTransaction, source: &redb::ReadTransaction) -> Result<(), LibraryError> {
         #[derive(Default)]
         struct Roles {
             headline: bool,
@@ -221,11 +217,13 @@ impl Library {
             Err(TableError::TableDoesNotExist(_)) => None,
             Err(error) => return Err(error.into()),
         };
+
         let track_credits = match source.open_table(TRACK_CREDITS_TABLE) {
             Ok(table) => Some(table),
             Err(TableError::TableDoesNotExist(_)) => None,
             Err(error) => return Err(error.into()),
         };
+
         let album_tracks = source.open_table(ALBUM_TRACKS_TABLE)?;
         let tracks = source.open_table(TRACKS_TABLE)?;
         let relationships = source.open_table(ARTIST_ALBUMS_TABLE)?;
@@ -251,9 +249,11 @@ impl Library {
                     }
                 }
             }
+
             for id in &headlines {
                 roles.entry(id.clone()).or_default().headline = true;
             }
+
             let start = prefix_key(&album.id);
             let end = format!("{start}\u{10ffff}");
             for entry in album_tracks.range(start.as_str()..end.as_str())? {
@@ -279,13 +279,12 @@ impl Library {
                     roles.entry(track.artist_id).or_default().performing = true;
                 }
             }
+
             for (id, roles) in roles {
-                if relationships
-                    .get(crate::storage::album_index_key(&id, &album).as_str())?
-                    .is_none()
-                {
+                if relationships.get(crate::storage::album_index_key(&id, &album).as_str())?.is_none() {
                     continue;
                 }
+
                 let summary = values
                     .get(id.as_str())?
                     .map(|value| decode_value::<ArtistBrowseSummary>(value.value()))
@@ -293,6 +292,7 @@ impl Library {
                 let Some(mut summary) = summary else {
                     continue;
                 };
+
                 if roles.headline {
                     if headlines.len() > 1 {
                         summary.collab_album_count += 1;
@@ -303,19 +303,22 @@ impl Library {
                     summary.appearance_count += usize::from(roles.performing);
                     summary.other_credit_count += usize::from(roles.supporting);
                 }
+
                 summary.release_count += usize::from(roles.headline || roles.performing);
                 let bytes = encode_value(&summary)?;
                 values.insert(id.as_str(), bytes.as_slice())?;
             }
         }
+
         Ok(())
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::*;
     use std::sync::{atomic::AtomicBool, Arc};
+
+    use super::*;
 
     fn fixture(count: usize) -> Library {
         let db = Arc::new(
@@ -325,6 +328,7 @@ mod tests {
                 .unwrap(),
         );
         let write = db.begin_write().unwrap();
+
         {
             let mut artists = write.open_table(ARTISTS_TABLE).unwrap();
             let mut names = write.open_table(ARTISTS_BY_NAME_TABLE).unwrap();
@@ -352,30 +356,23 @@ mod tests {
                     genres: vec![],
                     summary: None,
                 };
-                artists
-                    .insert(id.as_str(), encode_value(&artist).unwrap().as_slice())
-                    .unwrap();
+                artists.insert(id.as_str(), encode_value(&artist).unwrap().as_slice()).unwrap();
                 names
-                    .insert(
-                        crate::storage::artist_name_key(&artist.name, &id).as_str(),
-                        &[1u8][..],
-                    )
+                    .insert(crate::storage::artist_name_key(&artist.name, &id).as_str(), &[1u8][..])
                     .unwrap();
-                albums
-                    .insert(album.id.as_str(), encode_value(&album).unwrap().as_slice())
-                    .unwrap();
+                albums.insert(album.id.as_str(), encode_value(&album).unwrap().as_slice()).unwrap();
                 relationships
-                    .insert(
-                        crate::storage::album_index_key(&id, &album).as_str(),
-                        &[1u8][..],
-                    )
+                    .insert(crate::storage::album_index_key(&id, &album).as_str(), &[1u8][..])
                     .unwrap();
             }
         }
+
         write.open_table(TRACKS_TABLE).unwrap();
         write.open_table(TRACK_CREDITS_TABLE).unwrap();
         write.open_table(ALBUM_TRACKS_TABLE).unwrap();
+
         write.commit().unwrap();
+
         Library {
             roots: vec![],
             db,
@@ -401,14 +398,7 @@ mod tests {
         let ordering = library.browse_revision();
         let metadata = library.metadata_revision();
         library
-            .update_artist_enrichment(
-                &first[0].id,
-                None,
-                &["jazz".into()],
-                Some("logos/new.png".into()),
-                None,
-                false,
-            )
+            .update_artist_enrichment(&first[0].id, None, &["jazz".into()], Some("logos/new.png".into()), None, false)
             .unwrap();
         let (updated, _) = library.artist_browse_page(1, 0).unwrap();
         assert_eq!(updated[0].logo_ref.as_deref(), Some("logos/new.png"));
@@ -431,10 +421,7 @@ mod tests {
         let (done_tx, done_rx) = std::sync::mpsc::channel();
         let worker = std::thread::spawn(move || {
             done_tx
-                .send(matches!(
-                    operational.artist_browse_page(10, 0),
-                    Err(LibraryError::Cancelled)
-                ))
+                .send(matches!(operational.artist_browse_page(10, 0), Err(LibraryError::Cancelled)))
                 .unwrap();
         });
         flag.store(true, Ordering::Release);
@@ -459,6 +446,7 @@ mod tests {
     fn featured_artists_remain_eligible_but_supporting_credits_do_not() {
         let library = fixture(3);
         let write = library.db.begin_write().unwrap();
+
         {
             let mut albums = write.open_table(ALBUMS_TABLE).unwrap();
             albums.remove("album-00001").unwrap();
@@ -484,7 +472,9 @@ mod tests {
                 .insert("track", encode_value(&credits).unwrap().as_slice())
                 .unwrap();
         }
+
         write.commit().unwrap();
+
         let (items, total) = library.artist_browse_page(60, 0).unwrap();
         assert_eq!(total, 2);
         assert_eq!(
@@ -537,27 +527,19 @@ mod tests {
             ],
         };
         let write = library.db.begin_write().unwrap();
+
         {
             let mut albums = write.open_table(ALBUMS_TABLE).unwrap();
-            albums
-                .insert(album.id.as_str(), encode_value(&album).unwrap().as_slice())
-                .unwrap();
+            albums.insert(album.id.as_str(), encode_value(&album).unwrap().as_slice()).unwrap();
             albums.remove("album-00001").unwrap();
             albums.remove("album-00002").unwrap();
             let mut relationships = write.open_table(ARTIST_ALBUMS_TABLE).unwrap();
-            for id in [
-                "artist-00000",
-                "artist-00001",
-                "artist-00002",
-                "artist-00003",
-            ] {
+            for id in ["artist-00000", "artist-00001", "artist-00002", "artist-00003"] {
                 relationships
-                    .insert(
-                        crate::storage::album_index_key(id, &album).as_str(),
-                        &[1u8][..],
-                    )
+                    .insert(crate::storage::album_index_key(id, &album).as_str(), &[1u8][..])
                     .unwrap();
             }
+
             write
                 .open_table(TRACKS_TABLE)
                 .unwrap()
@@ -574,35 +556,17 @@ mod tests {
                 .insert("album-00000\u{1f}0001\u{1f}song", &[1u8][..])
                 .unwrap();
         }
+
         write.commit().unwrap();
+
         let (summaries, total) = library.artist_browse_page(60, 0).unwrap();
         assert_eq!(total, 4);
         for summary in summaries {
             let full = library.artist_release_relationships(&summary.id).unwrap();
-            assert_eq!(
-                summary.album_count,
-                full.albums.len(),
-                "{} solo albums",
-                summary.id
-            );
-            assert_eq!(
-                summary.collab_album_count,
-                full.collab_albums.len(),
-                "{} collaborations",
-                summary.id
-            );
-            assert_eq!(
-                summary.appearance_count,
-                full.appears_on.len(),
-                "{} appearances",
-                summary.id
-            );
-            assert_eq!(
-                summary.other_credit_count,
-                full.other_credits.len(),
-                "{} supporting credits",
-                summary.id
-            );
+            assert_eq!(summary.album_count, full.albums.len(), "{} solo albums", summary.id);
+            assert_eq!(summary.collab_album_count, full.collab_albums.len(), "{} collaborations", summary.id);
+            assert_eq!(summary.appearance_count, full.appears_on.len(), "{} appearances", summary.id);
+            assert_eq!(summary.other_credit_count, full.other_credits.len(), "{} supporting credits", summary.id);
             let releases: HashSet<_> = full
                 .albums
                 .iter()

@@ -1,6 +1,7 @@
 //! Request-scoped catalogue hydration for existing album and track views.
 //! Ordered results retain duplicate inputs; related rows are decoded once from
 //! one read snapshot and discarded when the request finishes.
+
 use std::collections::{HashMap, HashSet};
 
 use common::{genre_display_label, Album, ArtistCredit, ArtistCredits, Track};
@@ -40,9 +41,11 @@ impl Library {
         let mut metadata = AlbumViewMetadata::default();
         for album in albums {
             self.check_read_cancelled()?;
+
             if metadata.track_counts.contains_key(&album.id) {
                 continue;
             }
+
             let prefix = prefix_key(&album.id);
             let mut end = prefix.clone();
             end.push('\u{10ffff}');
@@ -52,27 +55,26 @@ impl Library {
                 entry?;
                 count += 1;
             }
+
             metadata.track_counts.insert(album.id.clone(), count);
         }
+
         let mut reader = CreditReader::new(&read);
         reader.require_artists()?;
-        let artist_ids: HashSet<_> = albums
-            .iter()
-            .flat_map(|album| album.all_artist_ids().iter())
-            .collect();
+        let artist_ids: HashSet<_> = albums.iter().flat_map(|album| album.all_artist_ids().iter()).collect();
         for id in artist_ids {
             self.check_read_cancelled()?;
             if let Some(artist) = reader.artist(id)? {
-                metadata
-                    .artist_names
-                    .insert(id.clone(), artist.name.clone());
+                metadata.artist_names.insert(id.clone(), artist.name.clone());
             }
         }
+
         metadata.credits.reserve(albums.len());
         for album in albums {
             self.check_read_cancelled()?;
             metadata.credits.push(reader.album_credits(&album.id)?);
         }
+
         Ok(metadata)
     }
 
@@ -82,11 +84,7 @@ impl Library {
         self.track_view_metadata_from_reader(tracks, &mut reader)
     }
 
-    fn track_view_metadata_from_reader(
-        &self,
-        tracks: &[Track],
-        reader: &mut CreditReader<'_, '_>,
-    ) -> Result<TrackViewMetadata, LibraryError> {
+    fn track_view_metadata_from_reader(&self, tracks: &[Track], reader: &mut CreditReader<'_, '_>) -> Result<TrackViewMetadata, LibraryError> {
         let mut metadata = TrackViewMetadata::default();
         // Match the existing name-map / title-map / per-track lookup order.
         // Required tables are still checked for an empty input list.
@@ -95,21 +93,19 @@ impl Library {
         for id in artist_ids {
             self.check_read_cancelled()?;
             if let Some(artist) = reader.artist(id)? {
-                metadata
-                    .artist_names
-                    .insert(id.clone(), artist.name.clone());
+                metadata.artist_names.insert(id.clone(), artist.name.clone());
             }
         }
+
         reader.require_albums()?;
         let album_ids: HashSet<_> = tracks.iter().map(|track| &track.album_id).collect();
         for id in album_ids {
             self.check_read_cancelled()?;
             if let Some(album) = reader.album(id)? {
-                metadata
-                    .album_titles
-                    .insert(id.clone(), album.title.clone());
+                metadata.album_titles.insert(id.clone(), album.title.clone());
             }
         }
+
         let mut album_genres = HashMap::new();
         let mut artist_genres = HashMap::new();
         metadata.tracks.reserve(tracks.len());
@@ -121,14 +117,7 @@ impl Library {
                 .iter()
                 .filter(|credit| matches!(credit.role.as_str(), "track_artist" | "featured_artist"))
                 .collect();
-            let genres = track_genres(
-                self,
-                reader,
-                track,
-                &performers,
-                &mut album_genres,
-                &mut artist_genres,
-            )?;
+            let genres = track_genres(self, reader, track, &performers, &mut album_genres, &mut artist_genres)?;
             let release_genres = cached_album_genres(reader, &track.album_id, &mut album_genres)?;
             let listening_genres = if release_genres.is_empty() {
                 // Within one snapshot the tag/performer fallback just computed
@@ -143,6 +132,7 @@ impl Library {
                 listening_genres,
             });
         }
+
         Ok(metadata)
     }
 }
@@ -159,30 +149,28 @@ fn track_genres(
     if !own.is_empty() {
         return Ok(own);
     }
+
     let genres = cached_album_genres(reader, &track.album_id, album_cache)?;
     if !genres.is_empty() {
         return Ok(genres.clone());
     }
+
     let performer_ids = if performers.is_empty() {
         vec![track.artist_id.as_str()]
     } else {
-        performers
-            .iter()
-            .map(|credit| credit.artist_id.as_str())
-            .collect()
+        performers.iter().map(|credit| credit.artist_id.as_str()).collect()
     };
     let mut genres = Vec::new();
     for id in performer_ids {
         library.check_read_cancelled()?;
         if !artist_cache.contains_key(id) {
-            let values = reader
-                .artist(id)?
-                .map(|artist| genre_labels(&artist.genres))
-                .unwrap_or_default();
+            let values = reader.artist(id)?.map(|artist| genre_labels(&artist.genres)).unwrap_or_default();
             artist_cache.insert(id.to_owned(), values);
         }
+
         genres.extend(artist_cache.get(id).into_iter().flatten().cloned());
     }
+
     Ok(genre_labels(&genres))
 }
 
@@ -192,12 +180,10 @@ fn cached_album_genres<'a>(
     cache: &'a mut HashMap<String, Vec<String>>,
 ) -> Result<&'a Vec<String>, LibraryError> {
     if !cache.contains_key(album_id) {
-        let genres = reader
-            .album(album_id)?
-            .map(|album| genre_labels(&album.genres))
-            .unwrap_or_default();
+        let genres = reader.album(album_id)?.map(|album| genre_labels(&album.genres)).unwrap_or_default();
         cache.insert(album_id.to_owned(), genres);
     }
+
     Ok(&cache[album_id])
 }
 

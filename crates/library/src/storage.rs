@@ -2,6 +2,7 @@
 //!
 //! Table names, key ordering, and serialized values are compatibility contracts.
 //! Readers, enrichment transactions, and indexing all use this one owner.
+
 use std::fs;
 use std::path::Path;
 
@@ -16,35 +17,23 @@ pub(super) const KEY_SEP: char = '\x1f';
 
 pub(super) const META_TABLE: TableDefinition<&str, &[u8]> = TableDefinition::new("meta");
 pub(super) const ARTISTS_TABLE: TableDefinition<&str, &[u8]> = TableDefinition::new("artists");
-pub(super) const ARTISTS_BY_NAME_TABLE: TableDefinition<&str, &[u8]> =
-    TableDefinition::new("artists_by_name");
+pub(super) const ARTISTS_BY_NAME_TABLE: TableDefinition<&str, &[u8]> = TableDefinition::new("artists_by_name");
 pub(super) const ALBUMS_TABLE: TableDefinition<&str, &[u8]> = TableDefinition::new("albums");
-pub(super) const ALBUMS_BY_NAME_TABLE: TableDefinition<&str, &[u8]> =
-    TableDefinition::new("albums_by_name");
-pub(super) const ARTIST_ALBUMS_TABLE: TableDefinition<&str, &[u8]> =
-    TableDefinition::new("artist_albums");
-pub(super) const ALBUM_CREDITS_TABLE: TableDefinition<&str, &[u8]> =
-    TableDefinition::new("album_credits_v1");
+pub(super) const ALBUMS_BY_NAME_TABLE: TableDefinition<&str, &[u8]> = TableDefinition::new("albums_by_name");
+pub(super) const ARTIST_ALBUMS_TABLE: TableDefinition<&str, &[u8]> = TableDefinition::new("artist_albums");
+pub(super) const ALBUM_CREDITS_TABLE: TableDefinition<&str, &[u8]> = TableDefinition::new("album_credits_v1");
 // Optional JSON sidecar; adding it does not change existing positional records
 // or require an index rebuild. Local context fingerprints govern cache reuse.
-pub(super) const ALBUM_SOURCE_IDENTITY_TABLE: TableDefinition<&str, &[u8]> =
-    TableDefinition::new("album_source_identity_v1");
-pub(super) const TRACK_CREDITS_TABLE: TableDefinition<&str, &[u8]> =
-    TableDefinition::new("track_credits_v1");
+pub(super) const ALBUM_SOURCE_IDENTITY_TABLE: TableDefinition<&str, &[u8]> = TableDefinition::new("album_source_identity_v1");
+pub(super) const TRACK_CREDITS_TABLE: TableDefinition<&str, &[u8]> = TableDefinition::new("track_credits_v1");
 pub(super) const TRACKS_TABLE: TableDefinition<&str, &[u8]> = TableDefinition::new("tracks");
-pub(super) const TRACKS_BY_NAME_TABLE: TableDefinition<&str, &[u8]> =
-    TableDefinition::new("tracks_by_name");
-pub(super) const ALBUM_TRACKS_TABLE: TableDefinition<&str, &[u8]> =
-    TableDefinition::new("album_tracks");
-pub(super) const TRACK_EMBEDDED_COVER_TABLE: TableDefinition<&str, &[u8]> =
-    TableDefinition::new("track_embedded_cover");
+pub(super) const TRACKS_BY_NAME_TABLE: TableDefinition<&str, &[u8]> = TableDefinition::new("tracks_by_name");
+pub(super) const ALBUM_TRACKS_TABLE: TableDefinition<&str, &[u8]> = TableDefinition::new("album_tracks");
+pub(super) const TRACK_EMBEDDED_COVER_TABLE: TableDefinition<&str, &[u8]> = TableDefinition::new("track_embedded_cover");
 pub(super) const SEEK_TABLE: TableDefinition<&str, &[u8]> = TableDefinition::new("seek");
-pub(super) const EXTERNAL_ATTEMPTS_TABLE: TableDefinition<&str, &[u8]> =
-    TableDefinition::new("external_attempts");
-pub(super) const TAG_ERRORS_TABLE: TableDefinition<&str, &[u8]> =
-    TableDefinition::new("tag_errors");
-pub(super) const TAG_ERROR_FILES_TABLE: TableDefinition<&str, &[u8]> =
-    TableDefinition::new("tag_error_files");
+pub(super) const EXTERNAL_ATTEMPTS_TABLE: TableDefinition<&str, &[u8]> = TableDefinition::new("external_attempts");
+pub(super) const TAG_ERRORS_TABLE: TableDefinition<&str, &[u8]> = TableDefinition::new("tag_errors");
+pub(super) const TAG_ERROR_FILES_TABLE: TableDefinition<&str, &[u8]> = TableDefinition::new("tag_error_files");
 
 pub(super) const META_VERSION_KEY: &str = "version";
 pub(super) const META_STATS_KEY: &str = "stats";
@@ -54,19 +43,15 @@ pub(super) fn open_or_create_db(path: &Path) -> Result<Database, LibraryError> {
     open_or_create_db_with_cache(path, 48 * 1024 * 1024)
 }
 
-pub(super) fn open_or_create_db_with_cache(
-    path: &Path,
-    cache_bytes: usize,
-) -> Result<Database, LibraryError> {
+pub(super) fn open_or_create_db_with_cache(path: &Path, cache_bytes: usize) -> Result<Database, LibraryError> {
     if let Some(parent) = path.parent() {
         fs::create_dir_all(parent)?;
     }
+
     if path.exists() {
         Ok(Database::builder().set_cache_size(cache_bytes).open(path)?)
     } else {
-        Ok(Database::builder()
-            .set_cache_size(cache_bytes)
-            .create(path)?)
+        Ok(Database::builder().set_cache_size(cache_bytes).create(path)?)
     }
 }
 
@@ -77,10 +62,12 @@ pub(super) fn read_version(db: &Database) -> Result<Option<u32>, LibraryError> {
         Err(TableError::TableDoesNotExist(_)) => return Ok(None),
         Err(err) => return Err(err.into()),
     };
+
     let version = match table.get(META_VERSION_KEY)? {
         Some(value) => Some(decode_value(value.value())?),
         None => None,
     };
+
     Ok(version)
 }
 
@@ -97,6 +84,7 @@ pub(super) fn read_stats(db: &Database) -> Result<LibraryStats, LibraryError> {
         }
         Err(err) => return Err(err.into()),
     };
+
     let stats = match table.get(META_STATS_KEY)? {
         Some(value) => decode_value(value.value())?,
         None => LibraryStats {
@@ -105,13 +93,11 @@ pub(super) fn read_stats(db: &Database) -> Result<LibraryStats, LibraryError> {
             tracks: 0,
         },
     };
+
     Ok(stats)
 }
 
-pub(super) fn clear_table(
-    txn: &WriteTransaction,
-    table: TableDefinition<&str, &[u8]>,
-) -> Result<(), LibraryError> {
+pub(super) fn clear_table(txn: &WriteTransaction, table: TableDefinition<&str, &[u8]>) -> Result<(), LibraryError> {
     match txn.delete_table(table) {
         Ok(_) => Ok(()),
         Err(TableError::TableDoesNotExist(_)) => Ok(()),
@@ -220,9 +206,8 @@ pub(super) fn prefix_key(prefix: &str) -> String {
 }
 
 pub(super) fn split_key_last(value: &str) -> Result<(&str, &str), LibraryError> {
-    let idx = value
-        .rfind(KEY_SEP)
-        .ok_or_else(|| LibraryError::KeyParse(value.to_string()))?;
+    let idx = value.rfind(KEY_SEP).ok_or_else(|| LibraryError::KeyParse(value.to_string()))?;
     let next = idx + KEY_SEP.len_utf8();
+
     Ok((&value[..idx], &value[next..]))
 }

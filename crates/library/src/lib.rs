@@ -2,6 +2,7 @@
 //!
 //! The public API is stable; private modules own read queries, enrichment
 //! transactions, storage encoding, and filesystem indexing independently.
+
 pub mod backup;
 mod browse_projection;
 #[cfg(test)]
@@ -22,9 +23,7 @@ pub use browse_projection::ArtistBrowseSummary;
 pub use catalogue_metadata::{AlbumViewMetadata, TrackDisplayMetadata, TrackViewMetadata};
 pub use credits::resolve_display_credit;
 pub use metadata_retry::MetadataAttempt;
-pub use metadata_retry::{
-    flush_cancelled_metadata_attempts, recover_interrupted_metadata_attempts,
-};
+pub use metadata_retry::{flush_cancelled_metadata_attempts, recover_interrupted_metadata_attempts};
 pub use source_identity::{AlbumSourceIdentity, ALBUM_SOURCE_IDENTITY_SCHEMA_VERSION};
 pub use write_admission::{begin_write, begin_write_cancellable, AdmittedWriteTransaction};
 
@@ -63,8 +62,7 @@ pub enum ScanProgress {
 
 type ScanObserver<'a> = &'a (dyn Fn(ScanProgress) + Sync);
 /// Production servers can isolate parsers; local tools retain the direct reader.
-pub type TagReader =
-    dyn Fn(&Path, &AtomicBool) -> Result<metadata::TagInfo, String> + Send + Sync + 'static;
+pub type TagReader = dyn Fn(&Path, &AtomicBool) -> Result<metadata::TagInfo, String> + Send + Sync + 'static;
 
 /// Source changes published by one atomic scan. Metadata workers can target
 /// these identities without walking the catalog again after a file event.
@@ -137,10 +135,7 @@ fn next_catalog_generation() -> u64 {
     // Revisions must not collide with an app's retained window after restart.
     static NEXT: std::sync::OnceLock<std::sync::atomic::AtomicU64> = std::sync::OnceLock::new();
     let next = NEXT.get_or_init(|| {
-        let seed = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .unwrap_or_default()
-            .as_nanos() as u64;
+        let seed = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_nanos() as u64;
         std::sync::atomic::AtomicU64::new(seed)
     });
     next.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
@@ -161,6 +156,7 @@ impl Library {
             Ok(())
         }
     }
+
     /// Scan cancellation is shared by every clone, including metadata repairs.
     pub fn cancellation_flag(&self) -> Arc<AtomicBool> {
         Arc::clone(&self.cancellation)
@@ -177,8 +173,7 @@ impl Library {
     /// Identifies this loaded catalog for in-memory caches. Clones share an
     /// identity; reopening or rebuilding the catalog creates a fresh identity.
     pub fn catalog_generation(&self) -> u64 {
-        self.cache_generation
-            .load(std::sync::atomic::Ordering::Acquire)
+        self.cache_generation.load(std::sync::atomic::Ordering::Acquire)
     }
 
     /// Committed metadata freshness, independent of browse membership/order.
@@ -191,8 +186,7 @@ impl Library {
     }
 
     fn metadata_changed(&self) {
-        self.metadata_generation
-            .store(next_catalog_generation(), Ordering::Release);
+        self.metadata_generation.store(next_catalog_generation(), Ordering::Release);
     }
 
     /// Restores write source tables directly, so discard derived summary rows.
@@ -202,17 +196,12 @@ impl Library {
     }
 
     fn catalog_changed(&self) {
-        self.cache_generation.store(
-            next_catalog_generation(),
-            std::sync::atomic::Ordering::Release,
-        );
+        self.cache_generation
+            .store(next_catalog_generation(), std::sync::atomic::Ordering::Release);
         self.metadata_changed();
     }
 
-    pub fn load_or_scan(
-        roots: Vec<LibraryRoot>,
-        db_path: PathBuf,
-    ) -> Result<(Self, bool), LibraryError> {
+    pub fn load_or_scan(roots: Vec<LibraryRoot>, db_path: PathBuf) -> Result<(Self, bool), LibraryError> {
         let db = open_or_create_db(&db_path)?;
         let library = Self {
             roots,
@@ -220,12 +209,8 @@ impl Library {
             cancellation: Arc::new(AtomicBool::new(false)),
             tag_reader: None,
             cancel_reads: false,
-            cache_generation: Arc::new(
-                std::sync::atomic::AtomicU64::new(next_catalog_generation()),
-            ),
-            metadata_generation: Arc::new(std::sync::atomic::AtomicU64::new(
-                next_catalog_generation(),
-            )),
+            cache_generation: Arc::new(std::sync::atomic::AtomicU64::new(next_catalog_generation())),
+            metadata_generation: Arc::new(std::sync::atomic::AtomicU64::new(next_catalog_generation())),
             browse_projection: Arc::new(Default::default()),
             search_state: Arc::new(Default::default()),
         };
@@ -234,10 +219,7 @@ impl Library {
         match read_version(&library.db)? {
             Some(version) if version == INDEX_VERSION => {
                 if indexing::needs_catalog_recovery(&library.db)? {
-                    info!(
-                        "Restoring local metadata before verified enrichment in {:?}",
-                        db_path
-                    );
+                    info!("Restoring local metadata before verified enrichment in {:?}", db_path);
                     library.incremental_scan()?;
                     scanned = true;
                 } else {
@@ -275,10 +257,7 @@ impl Library {
         Ok((library, scanned))
     }
 
-    pub fn load_or_scan_with_db(
-        roots: Vec<LibraryRoot>,
-        db: Arc<Database>,
-    ) -> Result<(Self, bool), LibraryError> {
+    pub fn load_or_scan_with_db(roots: Vec<LibraryRoot>, db: Arc<Database>) -> Result<(Self, bool), LibraryError> {
         Self::load_or_scan_db(roots, db, None, Arc::new(AtomicBool::new(false)))
     }
 
@@ -331,12 +310,8 @@ impl Library {
             cancellation,
             tag_reader,
             cancel_reads: false,
-            cache_generation: Arc::new(
-                std::sync::atomic::AtomicU64::new(next_catalog_generation()),
-            ),
-            metadata_generation: Arc::new(std::sync::atomic::AtomicU64::new(
-                next_catalog_generation(),
-            )),
+            cache_generation: Arc::new(std::sync::atomic::AtomicU64::new(next_catalog_generation())),
+            metadata_generation: Arc::new(std::sync::atomic::AtomicU64::new(next_catalog_generation())),
             browse_projection: Arc::new(Default::default()),
             search_state: Arc::new(Default::default()),
         };
@@ -345,9 +320,7 @@ impl Library {
         match read_version(&library.db)? {
             Some(version) if version == INDEX_VERSION => {
                 if indexing::needs_catalog_recovery(&library.db)? {
-                    info!(
-                        "Restoring local metadata before verified enrichment in existing database"
-                    );
+                    info!("Restoring local metadata before verified enrichment in existing database");
                     indexing::scan(
                         &library.roots,
                         &library.db,
@@ -389,6 +362,7 @@ impl Library {
                 scanned = true;
             }
         }
+
         Ok((library, scanned))
     }
 
@@ -397,14 +371,8 @@ impl Library {
         Ok(Arc::new(db))
     }
 
-    pub fn open_db_with_cache(
-        path: &Path,
-        cache_bytes: usize,
-    ) -> Result<Arc<Database>, LibraryError> {
-        Ok(Arc::new(storage::open_or_create_db_with_cache(
-            path,
-            cache_bytes,
-        )?))
+    pub fn open_db_with_cache(path: &Path, cache_bytes: usize) -> Result<Arc<Database>, LibraryError> {
+        Ok(Arc::new(storage::open_or_create_db_with_cache(path, cache_bytes)?))
     }
 
     pub fn rescan(&self) -> Result<LibraryStats, LibraryError> {
@@ -427,22 +395,16 @@ impl Library {
         if result.is_ok() {
             self.catalog_changed();
         }
+
         result
     }
 
     pub fn incremental_scan(&self) -> Result<LibraryStats, LibraryError> {
-        let result = indexing::scan(
-            &self.roots,
-            &self.db,
-            false,
-            None,
-            None,
-            &self.cancellation,
-            self.tag_reader.as_ref(),
-        );
+        let result = indexing::scan(&self.roots, &self.db, false, None, None, &self.cancellation, self.tag_reader.as_ref());
         if result.is_ok() {
             self.catalog_changed();
         }
+
         result
     }
 
@@ -459,6 +421,7 @@ impl Library {
         if result.is_ok() {
             self.catalog_changed();
         }
+
         result
     }
 
@@ -480,15 +443,11 @@ impl Library {
         if result.is_ok() {
             self.catalog_changed();
         }
+
         result
     }
 
-    pub fn scan_with_changes(
-        &self,
-        force: bool,
-        changed_paths: Option<&[PathBuf]>,
-        progress: ScanObserver<'_>,
-    ) -> Result<ScanOutcome, LibraryError> {
+    pub fn scan_with_changes(&self, force: bool, changed_paths: Option<&[PathBuf]>, progress: ScanObserver<'_>) -> Result<ScanOutcome, LibraryError> {
         self.scan_with_changes_and_prepare(force, changed_paths, progress, &|| {})
     }
 
@@ -514,6 +473,7 @@ impl Library {
         if result.as_ref().is_ok_and(|outcome| outcome.changes.changed) {
             self.catalog_changed();
         }
+
         result
     }
 
@@ -522,9 +482,7 @@ impl Library {
     }
 
     pub fn root(&self) -> &Path {
-        self.default_root()
-            .map(|root| root.path.as_path())
-            .unwrap_or_else(|| Path::new("."))
+        self.default_root().map(|root| root.path.as_path()).unwrap_or_else(|| Path::new("."))
     }
 
     pub fn resolve_relpath(&self, relpath: &str) -> Option<PathBuf> {
@@ -534,7 +492,9 @@ impl Library {
                 return Some(join_relpath(&root.path, rest));
             }
         }
+
         let root = self.default_root()?;
+
         Some(join_relpath(&root.path, relpath))
     }
 
@@ -547,10 +507,7 @@ impl Library {
     }
 
     fn default_root(&self) -> Option<&LibraryRoot> {
-        self.roots
-            .iter()
-            .find(|root| root.id.is_empty())
-            .or_else(|| self.roots.first())
+        self.roots.iter().find(|root| root.id.is_empty()).or_else(|| self.roots.first())
     }
 }
 
@@ -694,6 +651,7 @@ fn split_root_relpath(relpath: &str) -> (Option<&str>, &str) {
     let Some(idx) = relpath.find(ROOT_SEP) else {
         return (None, relpath);
     };
+
     let (prefix, rest) = relpath.split_at(idx);
     let rest = &rest[ROOT_SEP.len()..];
     if prefix.is_empty() || rest.is_empty() {
