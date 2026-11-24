@@ -38,10 +38,7 @@ fn logging_and_activity_source_define_expected_logs_and_views() {
 
 #[test]
 fn logs_page_renders_indexing_issues_with_persisted_tag_error_fallback() {
-    let logs = read_repo_files(&[
-        "crates/server/src/admin/logs.rs",
-        "crates/server/src/admin/logs/issues.rs",
-    ]);
+    let logs = read_repo_files(&["crates/server/src/admin/logs.rs", "crates/server/src/admin/logs/issues.rs"]);
 
     assert_contains_all(
         &logs,
@@ -63,9 +60,12 @@ fn logs_page_renders_indexing_issues_with_persisted_tag_error_fallback() {
 #[test]
 fn quic_streaming_and_playback_stat_contracts_are_encoded() {
     let source = read_repo_files(&[
-        "crates/server/src/quic/mod.rs",
+        "crates/server/src/quic/transport.rs",
+        "crates/server/src/quic/control.rs",
+        "crates/server/src/quic/playback.rs",
+        "crates/server/src/quic/output.rs",
         "crates/server/src/stream_cache.rs",
-        "crates/server/src/stats_ledger.rs",
+        "crates/server/src/stats_store/events.rs",
     ]);
 
     assert_contains_all(
@@ -112,7 +112,7 @@ fn quic_streaming_and_playback_stat_contracts_are_encoded() {
 #[test]
 fn raw_opus_transcode_and_cache_contracts_are_encoded() {
     let source = read_repo_files(&[
-        "crates/server/src/transcode.rs",
+        "crates/server/src/transcode/encoder.rs",
         "crates/server/src/stream_cache.rs",
         "crates/codecs_ffi/src/opus.rs",
     ]);

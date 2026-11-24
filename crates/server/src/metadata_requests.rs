@@ -1,5 +1,6 @@
 //! Incoming catalogue/artwork diagnostics shared by the API and administration UI.
 //! Bodies remain streamed; only bounded JSON error messages are retained.
+
 use std::pin::Pin;
 use std::task::{Context, Poll};
 use std::time::Instant;
@@ -17,23 +18,17 @@ pub(crate) fn request_kind(path: &str) -> Option<&'static str> {
     let path = path.trim_start_matches('/');
     if path.starts_with("browse/") || path == "library/search" || path == "library" {
         Some("catalogue")
-    } else if path.starts_with("covers/")
-        || (path.starts_with("library/") && path.ends_with("/cover"))
-    {
+    } else if path.starts_with("covers/") || (path.starts_with("library/") && path.ends_with("/cover")) {
         Some("artwork")
     } else if path == "library/events" || path == "library/metadata-events" {
         Some("metadata_events")
     } else if path.starts_with("library/metadata/snapshots/")
         || (path.starts_with("library/tracks/") && path.ends_with("/offline-metadata"))
         || path == "library/match-tracks"
-        || path
-            .strip_prefix("library/albums/")
-            .is_some_and(|id| !id.is_empty() && !id.contains('/'))
+        || path.strip_prefix("library/albums/").is_some_and(|id| !id.is_empty() && !id.contains('/'))
     {
         Some("metadata")
-    } else if path.starts_with("settings/metadata/")
-        || matches!(path, "settings/scan" | "settings/reindex")
-    {
+    } else if path.starts_with("settings/metadata/") || matches!(path, "settings/scan" | "settings/reindex") {
         Some("metadata_control")
     } else {
         None
@@ -68,6 +63,7 @@ pub(crate) async fn log_request(request: Request, next: Next) -> Response {
     let Some(kind) = request_kind(request.uri().path()) else {
         return next.run(request).await;
     };
+
     let mut log = RequestLog {
         request_id: crate::performance::next_id(),
         kind,
@@ -140,14 +136,9 @@ pub(crate) async fn log_request(request: Request, next: Next) -> Response {
     if bodyless {
         body_log.finish("completed", None);
     }
+
     let (parts, body) = response.into_parts();
-    Response::from_parts(
-        parts,
-        Body::new(LoggedBody {
-            body,
-            log: body_log,
-        }),
-    )
+    Response::from_parts(parts, Body::new(LoggedBody { body, log: body_log }))
 }
 
 struct LoggedBody {
@@ -159,26 +150,22 @@ impl HttpBody for LoggedBody {
     type Data = bytes::Bytes;
     type Error = axum::Error;
 
-    fn poll_frame(
-        self: Pin<&mut Self>,
-        cx: &mut Context<'_>,
-    ) -> Poll<Option<Result<http_body::Frame<Self::Data>, Self::Error>>> {
+    fn poll_frame(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Option<Result<http_body::Frame<Self::Data>, Self::Error>>> {
         let this = self.get_mut();
         match Pin::new(&mut this.body).poll_frame(cx) {
             Poll::Ready(Some(Ok(frame))) => {
                 if let Some(bytes) = frame.data_ref() {
-                    this.log.received_bytes =
-                        this.log.received_bytes.saturating_add(bytes.len() as u64);
+                    this.log.received_bytes = this.log.received_bytes.saturating_add(bytes.len() as u64);
                     if this.log.capture_error && this.log.json_error {
-                        let keep = bytes
-                            .len()
-                            .min(ERROR_PREVIEW_BYTES.saturating_sub(this.log.error_preview.len()));
+                        let keep = bytes.len().min(ERROR_PREVIEW_BYTES.saturating_sub(this.log.error_preview.len()));
                         this.log.error_preview.extend_from_slice(&bytes[..keep]);
                     }
                 }
+
                 if frame.is_trailers() || this.body.is_end_stream() {
                     this.log.finish("completed", None);
                 }
+
                 Poll::Ready(Some(Ok(frame)))
             }
             Poll::Ready(Some(Err(error))) => {
@@ -196,6 +183,7 @@ impl HttpBody for LoggedBody {
     fn is_end_stream(&self) -> bool {
         self.body.is_end_stream()
     }
+
     fn size_hint(&self) -> http_body::SizeHint {
         self.body.size_hint()
     }
@@ -230,15 +218,14 @@ impl BodyLog {
         if self.finished {
             return;
         }
+
         self.finished = true;
-        let response_error = serde_json::from_slice::<serde_json::Value>(&self.error_preview)
-            .ok()
-            .and_then(|value| {
-                value
-                    .get("error")
-                    .and_then(|value| value.as_str())
-                    .map(|value| value.chars().take(1024).collect::<String>())
-            });
+        let response_error = serde_json::from_slice::<serde_json::Value>(&self.error_preview).ok().and_then(|value| {
+            value
+                .get("error")
+                .and_then(|value| value.as_str())
+                .map(|value| value.chars().take(1024).collect::<String>())
+        });
         let error = stream_error.or(response_error.as_deref()).unwrap_or("");
         macro_rules! finished {
             ($level:ident) => { tracing::$level!(target: "metadata_request", event = "metadata_response_finished",
@@ -272,7 +259,6 @@ impl Drop for BodyLog {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
     use std::collections::VecDeque;
     use std::io::{self, Write};
     use std::sync::Arc;
@@ -284,14 +270,18 @@ mod tests {
     use tower::ServiceExt;
     use tracing::instrument::WithSubscriber;
 
+    use super::*;
+
     #[derive(Clone, Default)]
     struct Capture(Arc<parking_lot::Mutex<Vec<u8>>>);
 
     impl Write for Capture {
         fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
             self.0.lock().extend_from_slice(bytes);
+
             Ok(bytes.len())
         }
+
         fn flush(&mut self) -> io::Result<()> {
             Ok(())
         }
@@ -301,6 +291,7 @@ mod tests {
         fn contents(&self) -> String {
             String::from_utf8(self.0.lock().clone()).unwrap()
         }
+
         fn subscriber(&self) -> impl tracing::Subscriber + Send + Sync {
             let writer = self.clone();
             tracing_subscriber::fmt()
@@ -335,11 +326,9 @@ mod tests {
             "/settings/scan",
             "/settings/reindex",
         ] {
-            assert!(
-                request_kind(path).is_some(),
-                "missing metadata route {path}"
-            );
+            assert!(request_kind(path).is_some(), "missing metadata route {path}");
         }
+
         for path in [
             "/download/tracks/id",
             "/api/download/tracks/id/file",
@@ -353,10 +342,7 @@ mod tests {
             "/health",
             "/library/albums/id/unrelated",
         ] {
-            assert!(
-                request_kind(path).is_none(),
-                "unexpected metadata route {path}"
-            );
+            assert!(request_kind(path).is_none(), "unexpected metadata route {path}");
         }
     }
 
@@ -375,12 +361,8 @@ mod tests {
                                 "private successful payload"
                             }));
                             *response.status_mut() = StatusCode::from_u16(status).unwrap();
-                            response
-                                .headers_mut()
-                                .insert(header::CONTENT_TYPE, "application/json".parse().unwrap());
-                            response
-                                .headers_mut()
-                                .insert(header::RETRY_AFTER, "1".parse().unwrap());
+                            response.headers_mut().insert(header::CONTENT_TYPE, "application/json".parse().unwrap());
+                            response.headers_mut().insert(header::RETRY_AFTER, "1".parse().unwrap());
                             response
                         }),
                     )
@@ -398,9 +380,7 @@ mod tests {
                     .await
                     .unwrap();
                 assert!(response.extensions().get::<MetadataResponse>().is_some());
-                axum::body::to_bytes(response.into_body(), 1024)
-                    .await
-                    .unwrap();
+                axum::body::to_bytes(response.into_body(), 1024).await.unwrap();
             }
         }
         .with_subscriber(capture.subscriber())
@@ -410,11 +390,9 @@ mod tests {
         assert_eq!(output.matches("metadata_response_ready").count(), 9);
         assert_eq!(output.matches("metadata_response_finished").count(), 9);
         for status in [200, 304, 400, 401, 404, 409, 429, 500, 503] {
-            assert!(
-                output.contains(&format!("status={status}")),
-                "missing {status}"
-            );
+            assert!(output.contains(&format!("status={status}")), "missing {status}");
         }
+
         assert!(output.contains("not_modified"));
         assert!(output.contains("throttled"));
         assert!(output.contains("unavailable"));
@@ -439,22 +417,14 @@ mod tests {
             let app = Router::new()
                 .route(
                     "/library/events",
-                    get(|| async {
-                        Response::new(Body::from_stream(futures_util::stream::pending::<
-                            Result<bytes::Bytes, io::Error>,
-                        >()))
-                    }),
+                    get(|| async { Response::new(Body::from_stream(futures_util::stream::pending::<Result<bytes::Bytes, io::Error>>())) }),
                 )
                 .layer(middleware::from_fn(log_request));
             let response = app
-                .oneshot(
-                    Request::builder()
-                        .uri("/library/events")
-                        .body(Body::empty())
-                        .unwrap(),
-                )
+                .oneshot(Request::builder().uri("/library/events").body(Body::empty()).unwrap())
                 .await
                 .unwrap();
+
             assert!(capture.contents().contains("metadata_response_ready"));
             assert!(!capture.contents().contains("metadata_response_finished"));
             drop(response);
@@ -469,28 +439,24 @@ mod tests {
     #[tokio::test]
     async fn preserves_frames_trailers_and_size_hints_and_completes_without_extra_poll() {
         struct Frames(VecDeque<http_body::Frame<bytes::Bytes>>);
+
         impl HttpBody for Frames {
             type Data = bytes::Bytes;
             type Error = io::Error;
-            fn poll_frame(
-                mut self: Pin<&mut Self>,
-                _: &mut Context<'_>,
-            ) -> Poll<Option<Result<http_body::Frame<Self::Data>, Self::Error>>> {
+
+            fn poll_frame(mut self: Pin<&mut Self>, _: &mut Context<'_>) -> Poll<Option<Result<http_body::Frame<Self::Data>, Self::Error>>> {
                 Poll::Ready(self.0.pop_front().map(Ok))
             }
+
             fn is_end_stream(&self) -> bool {
                 self.0.is_empty()
             }
+
             fn size_hint(&self) -> http_body::SizeHint {
-                http_body::SizeHint::with_exact(
-                    self.0
-                        .iter()
-                        .filter_map(|frame| frame.data_ref())
-                        .map(|bytes| bytes.len() as u64)
-                        .sum(),
-                )
+                http_body::SizeHint::with_exact(self.0.iter().filter_map(|frame| frame.data_ref()).map(|bytes| bytes.len() as u64).sum())
             }
         }
+
         let capture = Capture::default();
         async {
             let app = Router::new()
@@ -507,12 +473,7 @@ mod tests {
                 )
                 .layer(middleware::from_fn(log_request));
             let mut body = app
-                .oneshot(
-                    Request::builder()
-                        .uri("/browse/artists")
-                        .body(Body::empty())
-                        .unwrap(),
-                )
+                .oneshot(Request::builder().uri("/browse/artists").body(Body::empty()).unwrap())
                 .await
                 .unwrap()
                 .into_body();
@@ -526,6 +487,7 @@ mod tests {
                 .await
                 .unwrap()
                 .unwrap();
+
             assert_eq!(frame.trailers_ref().unwrap()["x-test-trailer"], "preserved");
             assert!(body.is_end_stream());
             drop(body);
@@ -543,23 +505,16 @@ mod tests {
         let capture = Capture::default();
         async {
             for method in [Method::GET, Method::HEAD] {
-                for status in [
-                    StatusCode::OK,
-                    StatusCode::NO_CONTENT,
-                    StatusCode::NOT_MODIFIED,
-                ] {
+                for status in [StatusCode::OK, StatusCode::NO_CONTENT, StatusCode::NOT_MODIFIED] {
                     let app = Router::new()
                         .route(
                             "/covers/albums/:id",
                             get(move || async move {
-                                let mut response =
-                                    Response::new(Body::from_stream(futures_util::stream::iter([
-                                        Ok::<_, io::Error>(bytes::Bytes::from_static(b"abc")),
-                                    ])));
+                                let mut response = Response::new(Body::from_stream(futures_util::stream::iter([Ok::<_, io::Error>(
+                                    bytes::Bytes::from_static(b"abc"),
+                                )])));
                                 *response.status_mut() = status;
-                                response
-                                    .headers_mut()
-                                    .insert(header::CONTENT_LENGTH, "3".parse().unwrap());
+                                response.headers_mut().insert(header::CONTENT_LENGTH, "3".parse().unwrap());
                                 response
                             }),
                         )
@@ -575,14 +530,13 @@ mod tests {
                         .await
                         .unwrap();
                     if method == Method::GET && status == StatusCode::OK {
-                        let frame = futures_util::future::poll_fn(|cx| {
-                            Pin::new(response.body_mut()).poll_frame(cx)
-                        })
-                        .await
-                        .unwrap()
-                        .unwrap();
+                        let frame = futures_util::future::poll_fn(|cx| Pin::new(response.body_mut()).poll_frame(cx))
+                            .await
+                            .unwrap()
+                            .unwrap();
                         assert_eq!(frame.data_ref().unwrap().len(), 3);
                     }
+
                     drop(response);
                 }
             }
@@ -595,29 +549,47 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn nested_api_and_admin_failures_use_metadata_diagnostics_without_generic_trace_duplicates(
-    ) {
+    async fn nested_api_and_admin_failures_use_metadata_diagnostics_without_generic_trace_duplicates() {
         let capture = Capture::default();
         async {
-            let api = Router::new().route("/library/albums/:album_id/cover", get(|| async {
-                (StatusCode::SERVICE_UNAVAILABLE, axum::Json(serde_json::json!({ "error": "request capacity reached; retry shortly" })))
-            }));
-            let api = Router::new().nest("/api", api)
+            let api = Router::new().route(
+                "/library/albums/:album_id/cover",
+                get(|| async {
+                    (
+                        StatusCode::SERVICE_UNAVAILABLE,
+                        axum::Json(serde_json::json!({ "error": "request capacity reached; retry shortly" })),
+                    )
+                }),
+            );
+            let api = Router::new()
+                .nest("/api", api)
                 .layer(middleware::from_fn(crate::performance::http_request))
-                .layer(tower_http::trace::TraceLayer::new_for_http()
-                    .make_span_with(crate::performance::trace_span)
-                    .on_request(crate::performance::trace_request)
-                    .on_response(crate::performance::trace_response)
-                    .on_eos(crate::performance::trace_end)
-                    .on_failure(crate::performance::trace_failure));
-            let admin = Router::new().route("/covers/albums/:album_id", get(|| async {
-                (StatusCode::TOO_MANY_REQUESTS, axum::Json(serde_json::json!({ "error": "request capacity reached; retry shortly" })))
-            })).layer(middleware::from_fn(log_request));
+                .layer(
+                    tower_http::trace::TraceLayer::new_for_http()
+                        .make_span_with(crate::performance::trace_span)
+                        .on_request(crate::performance::trace_request)
+                        .on_response(crate::performance::trace_response)
+                        .on_eos(crate::performance::trace_end)
+                        .on_failure(crate::performance::trace_failure),
+                );
+            let admin = Router::new()
+                .route(
+                    "/covers/albums/:album_id",
+                    get(|| async {
+                        (
+                            StatusCode::TOO_MANY_REQUESTS,
+                            axum::Json(serde_json::json!({ "error": "request capacity reached; retry shortly" })),
+                        )
+                    }),
+                )
+                .layer(middleware::from_fn(log_request));
             for (app, path) in [(api, "/api/library/albums/album-123/cover"), (admin, "/covers/albums/album-123")] {
                 let response = app.oneshot(Request::builder().uri(path).body(Body::empty()).unwrap()).await.unwrap();
                 axum::body::to_bytes(response.into_body(), 1024).await.unwrap();
             }
-        }.with_subscriber(capture.subscriber()).await;
+        }
+        .with_subscriber(capture.subscriber())
+        .await;
         let output = capture.contents();
         assert_eq!(output.matches("metadata_request_started").count(), 2);
         assert_eq!(output.matches("metadata_response_ready").count(), 2);
@@ -635,22 +607,13 @@ mod tests {
     #[tokio::test]
     async fn cancelled_pending_requests_are_logged_without_a_response() {
         use std::future::Future;
+
         let capture = Capture::default();
         async {
             let app = Router::new()
-                .route(
-                    "/browse/artists",
-                    get(|| async { std::future::pending::<Response>().await }),
-                )
+                .route("/browse/artists", get(|| async { std::future::pending::<Response>().await }))
                 .layer(middleware::from_fn(log_request));
-            let mut pending = Box::pin(
-                app.oneshot(
-                    Request::builder()
-                        .uri("/browse/artists")
-                        .body(Body::empty())
-                        .unwrap(),
-                ),
-            );
+            let mut pending = Box::pin(app.oneshot(Request::builder().uri("/browse/artists").body(Body::empty()).unwrap()));
             let waker = futures_util::task::noop_waker();
             let mut context = Context::from_waker(&waker);
             assert!(pending.as_mut().poll(&mut context).is_pending());
@@ -673,25 +636,16 @@ mod tests {
                     .route(
                         "/covers/albums/:id",
                         get(move || async move {
-                            let stream = futures_util::stream::iter([
-                                Ok(bytes::Bytes::from_static(b"abc")),
-                                Err(io::Error::other("source read failed")),
-                            ]);
+                            let stream =
+                                futures_util::stream::iter([Ok(bytes::Bytes::from_static(b"abc")), Err(io::Error::other("source read failed"))]);
                             let mut response = Response::new(Body::from_stream(stream));
-                            response
-                                .headers_mut()
-                                .insert(header::CONTENT_LENGTH, "10".parse().unwrap());
+                            response.headers_mut().insert(header::CONTENT_LENGTH, "10".parse().unwrap());
                             response
                         }),
                     )
                     .layer(middleware::from_fn(log_request));
                 let mut body = app
-                    .oneshot(
-                        Request::builder()
-                            .uri("/covers/albums/id")
-                            .body(Body::empty())
-                            .unwrap(),
-                    )
+                    .oneshot(Request::builder().uri("/covers/albums/id").body(Body::empty()).unwrap())
                     .await
                     .unwrap()
                     .into_body();
@@ -700,13 +654,12 @@ mod tests {
                     .unwrap()
                     .unwrap();
                 if failed {
-                    assert!(
-                        futures_util::future::poll_fn(|cx| Pin::new(&mut body).poll_frame(cx))
-                            .await
-                            .unwrap()
-                            .is_err()
-                    );
+                    assert!(futures_util::future::poll_fn(|cx| Pin::new(&mut body).poll_frame(cx))
+                        .await
+                        .unwrap()
+                        .is_err());
                 }
+
                 drop(body);
             }
         }

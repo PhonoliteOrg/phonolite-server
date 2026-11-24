@@ -13,6 +13,7 @@ default = ["server-binary"]
 server-binary = []
 
 [dependencies]
+thiserror = "2"
 common = { path = "../common" }
 library = { path = "../library" }
 metadata = { path = "../metadata" }

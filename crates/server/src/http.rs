@@ -1,9 +1,11 @@
 //! Shared HTTP response and session-header behavior used by both transports.
+
+use std::time::Duration;
+
 use axum::body::Body;
 use axum::http::{header, uri::Authority, HeaderMap, HeaderValue, Request, StatusCode};
 use axum::response::{Html, IntoResponse, Response};
 use axum::Json;
-use std::time::Duration;
 
 use crate::auth::SessionToken;
 use crate::state::{ErrorResponse, HealthResponse};
@@ -14,9 +16,11 @@ pub(crate) fn login_device(headers: &HeaderMap) -> String {
     let Some(value) = values.next().and_then(|value| value.to_str().ok()) else {
         return "Unknown device".to_string();
     };
+
     if values.next().is_some() || value.len() > 2048 {
         return "Unknown device".to_string();
     }
+
     let value = value.to_ascii_lowercase();
     let platform = if value.contains("iphone") {
         Some("iPhone")
@@ -28,8 +32,7 @@ pub(crate) fn login_device(headers: &HeaderMap) -> String {
         Some("Windows")
     } else if value.contains("cros") {
         Some("ChromeOS")
-    } else if value.contains("mac os x") || value.contains("macintosh") || value.contains("(macos)")
-    {
+    } else if value.contains("mac os x") || value.contains("macintosh") || value.contains("(macos)") {
         Some("macOS")
     } else if value.contains("(ios)") {
         Some("iOS")
@@ -61,15 +64,13 @@ pub(crate) fn login_device(headers: &HeaderMap) -> String {
     }
 }
 
-pub(crate) fn request_authority<B>(
-    request: &Request<B>,
-    default_port: u16,
-) -> Option<(String, u16)> {
+pub(crate) fn request_authority<B>(request: &Request<B>, default_port: u16) -> Option<(String, u16)> {
     let mut hosts = request.headers().get_all(header::HOST).iter();
     let raw = hosts.next()?.to_str().ok()?;
     if hosts.next().is_some() || raw.contains('@') {
         return None;
     }
+
     let authority: Authority = raw.parse().ok()?;
     let host = authority.host().to_ascii_lowercase();
     let valid_host = if let Some(ipv6) = host.strip_prefix('[').and_then(|h| h.strip_suffix(']')) {
@@ -77,29 +78,18 @@ pub(crate) fn request_authority<B>(
     } else {
         !host.is_empty()
             && host.len() <= 253
-            && host
-                .strip_suffix('.')
-                .unwrap_or(&host)
-                .split('.')
-                .all(|label| {
-                    !label.is_empty()
-                        && label.len() <= 63
-                        && label
-                            .as_bytes()
-                            .first()
-                            .is_some_and(u8::is_ascii_alphanumeric)
-                        && label
-                            .as_bytes()
-                            .last()
-                            .is_some_and(u8::is_ascii_alphanumeric)
-                        && label
-                            .bytes()
-                            .all(|b| b.is_ascii_alphanumeric() || b == b'-')
-                })
+            && host.strip_suffix('.').unwrap_or(&host).split('.').all(|label| {
+                !label.is_empty()
+                    && label.len() <= 63
+                    && label.as_bytes().first().is_some_and(u8::is_ascii_alphanumeric)
+                    && label.as_bytes().last().is_some_and(u8::is_ascii_alphanumeric)
+                    && label.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
+            })
     };
     if !valid_host {
         return None;
     }
+
     let suffix = authority.as_str().strip_prefix(authority.host())?;
     let port = if suffix.is_empty() {
         default_port
@@ -108,31 +98,18 @@ pub(crate) fn request_authority<B>(
         if digits.is_empty() || !digits.bytes().all(|b| b.is_ascii_digit()) {
             return None;
         }
+
         digits.parse::<u16>().ok()?
     };
     (port != 0).then_some((host, port))
 }
 
-pub fn json_error(
-    status: StatusCode,
-    message: impl Into<String>,
-) -> (StatusCode, Json<ErrorResponse>) {
-    (
-        status,
-        Json(ErrorResponse {
-            error: message.into(),
-        }),
-    )
+pub fn json_error(status: StatusCode, message: impl Into<String>) -> (StatusCode, Json<ErrorResponse>) {
+    (status, Json(ErrorResponse { error: message.into() }))
 }
 
 pub fn json_error_response(status: StatusCode, message: impl Into<String>) -> Response {
-    (
-        status,
-        Json(ErrorResponse {
-            error: message.into(),
-        }),
-    )
-        .into_response()
+    (status, Json(ErrorResponse { error: message.into() })).into_response()
 }
 
 pub fn json_ok_response() -> Response {
@@ -147,6 +124,7 @@ pub fn wants_json(headers: &HeaderMap) -> bool {
             }
         }
     }
+
     if let Some(value) = headers.get("X-Requested-With") {
         if let Ok(value) = value.to_str() {
             if value.eq_ignore_ascii_case("fetch") {
@@ -154,6 +132,7 @@ pub fn wants_json(headers: &HeaderMap) -> bool {
             }
         }
     }
+
     false
 }
 
@@ -173,9 +152,7 @@ pub fn html_response(status: StatusCode, body: String) -> Response {
 
 pub fn extract_bearer_token(headers: &HeaderMap) -> Option<String> {
     let value = headers.get(header::AUTHORIZATION)?.to_str().ok()?;
-    value
-        .strip_prefix("Bearer ")
-        .map(|token| token.trim().to_string())
+    value.strip_prefix("Bearer ").map(|token| token.trim().to_string())
 }
 
 pub fn extract_token(headers: &HeaderMap) -> Option<String> {
@@ -197,6 +174,7 @@ fn parse_cookie_value(cookie: &str, name: &str) -> Option<String> {
             return Some(value.to_string());
         }
     }
+
     None
 }
 
@@ -206,17 +184,11 @@ pub fn session_cookie_header(session: &SessionToken, ttl: Duration) -> HeaderVal
         session.token,
         ttl.as_secs()
     );
-    HeaderValue::from_str(&value).unwrap_or_else(|_| {
-        HeaderValue::from_static(
-            "phonolite_session=invalid; Path=/; Secure; HttpOnly; SameSite=Strict",
-        )
-    })
+    HeaderValue::from_str(&value).unwrap_or_else(|_| HeaderValue::from_static("phonolite_session=invalid; Path=/; Secure; HttpOnly; SameSite=Strict"))
 }
 
 pub fn clear_session_cookie() -> HeaderValue {
-    HeaderValue::from_static(
-        "phonolite_session=; Path=/; Secure; HttpOnly; SameSite=Strict; Max-Age=0",
-    )
+    HeaderValue::from_static("phonolite_session=; Path=/; Secure; HttpOnly; SameSite=Strict; Max-Age=0")
 }
 
 #[cfg(test)]
@@ -226,11 +198,20 @@ mod session_tests {
     #[test]
     fn login_devices_describe_browsers_and_native_app_platforms() {
         for (agent, expected) in [
-            ("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/130.0 Safari/537.36", "Chrome on Windows"),
+            (
+                "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/130.0 Safari/537.36",
+                "Chrome on Windows",
+            ),
             ("Mozilla/5.0 (Windows NT 10.0) Chrome/130.0 Safari/537.36 Edg/130.0", "Edge on Windows"),
             ("Mozilla/5.0 (X11; Linux x86_64) Firefox/132.0", "Firefox on Linux"),
-            ("Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) Version/18.0 Mobile/15E148 Safari/604.1", "Safari on iPhone"),
-            ("Mozilla/5.0 (iPad; CPU OS 18_0 like Mac OS X) CriOS/130.0 Mobile/15E148 Safari/604.1", "Chrome on iPad"),
+            (
+                "Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) Version/18.0 Mobile/15E148 Safari/604.1",
+                "Safari on iPhone",
+            ),
+            (
+                "Mozilla/5.0 (iPad; CPU OS 18_0 like Mac OS X) CriOS/130.0 Mobile/15E148 Safari/604.1",
+                "Chrome on iPad",
+            ),
             ("Phonolite/0.1.0 (android)", "Phonolite on Android"),
             ("Phonolite/0.1.0 (macos)", "Phonolite on macOS"),
             ("Phonolite/0.1.0 (ios)", "Phonolite on iOS"),
@@ -249,20 +230,11 @@ mod session_tests {
     fn login_devices_ignore_missing_ambiguous_or_oversized_headers() {
         let mut headers = HeaderMap::new();
         assert_eq!(login_device(&headers), "Unknown device");
-        headers.insert(
-            header::USER_AGENT,
-            HeaderValue::from_bytes(&[0xff]).unwrap(),
-        );
+        headers.insert(header::USER_AGENT, HeaderValue::from_bytes(&[0xff]).unwrap());
         assert_eq!(login_device(&headers), "Unknown device");
-        headers.insert(
-            header::USER_AGENT,
-            HeaderValue::from_str(&"x".repeat(2049)).unwrap(),
-        );
+        headers.insert(header::USER_AGENT, HeaderValue::from_str(&"x".repeat(2049)).unwrap());
         assert_eq!(login_device(&headers), "Unknown device");
-        headers.insert(
-            header::USER_AGENT,
-            HeaderValue::from_static("Phonolite/0.1.0 (android)"),
-        );
+        headers.insert(header::USER_AGENT, HeaderValue::from_static("Phonolite/0.1.0 (android)"));
         headers.append(header::USER_AGENT, HeaderValue::from_static("Chrome/130.0"));
         assert_eq!(login_device(&headers), "Unknown device");
     }
@@ -270,53 +242,24 @@ mod session_tests {
     #[test]
     fn bearer_precedes_cookie_and_cookie_only_auth_stays_separate() {
         let mut headers = HeaderMap::new();
-        headers.insert(
-            header::COOKIE,
-            HeaderValue::from_static("other=x; phonolite_session=cookie=token"),
-        );
+        headers.insert(header::COOKIE, HeaderValue::from_static("other=x; phonolite_session=cookie=token"));
         assert_eq!(extract_token(&headers).as_deref(), Some("cookie=token"));
-        assert_eq!(
-            extract_bearer_token(&headers),
-            None,
-            "console cookies do not identify a client heartbeat"
-        );
-        headers.insert(
-            header::AUTHORIZATION,
-            HeaderValue::from_static("Bearer   bearer-token  "),
-        );
+        assert_eq!(extract_bearer_token(&headers), None, "console cookies do not identify a client heartbeat");
+        headers.insert(header::AUTHORIZATION, HeaderValue::from_static("Bearer   bearer-token  "));
         assert_eq!(extract_token(&headers).as_deref(), Some("bearer-token"));
-        assert_eq!(
-            extract_bearer_token(&headers).as_deref(),
-            Some("bearer-token")
-        );
-        assert_eq!(
-            extract_session_cookie(&headers).as_deref(),
-            Some("cookie=token")
-        );
-        headers.insert(
-            header::AUTHORIZATION,
-            HeaderValue::from_static("bearer lower-case"),
-        );
+        assert_eq!(extract_bearer_token(&headers).as_deref(), Some("bearer-token"));
+        assert_eq!(extract_session_cookie(&headers).as_deref(), Some("cookie=token"));
+        headers.insert(header::AUTHORIZATION, HeaderValue::from_static("bearer lower-case"));
         assert_eq!(extract_token(&headers).as_deref(), Some("cookie=token"));
         assert_eq!(extract_bearer_token(&headers), None);
     }
 
     #[test]
     fn cookie_parsing_retains_empty_and_malformed_segment_behavior() {
+        assert_eq!(parse_cookie_value("phonolite_session=", "phonolite_session"), None);
+        assert_eq!(parse_cookie_value("malformed; phonolite_session=value", "phonolite_session"), None);
         assert_eq!(
-            parse_cookie_value("phonolite_session=", "phonolite_session"),
-            None
-        );
-        assert_eq!(
-            parse_cookie_value("malformed; phonolite_session=value", "phonolite_session"),
-            None
-        );
-        assert_eq!(
-            parse_cookie_value(
-                "phonolite_session=first; phonolite_session=second",
-                "phonolite_session"
-            )
-            .as_deref(),
+            parse_cookie_value("phonolite_session=first; phonolite_session=second", "phonolite_session").as_deref(),
             Some("first")
         );
         assert_eq!(
@@ -331,12 +274,10 @@ mod response_tests {
     #[test]
     fn json_negotiation_preserves_accept_and_fetch_rules() {
         use axum::http::{header, HeaderMap, HeaderValue};
+
         let mut headers = HeaderMap::new();
         assert!(!super::wants_json(&headers));
-        headers.insert(
-            header::ACCEPT,
-            HeaderValue::from_static("text/html, application/json"),
-        );
+        headers.insert(header::ACCEPT, HeaderValue::from_static("text/html, application/json"));
         assert!(super::wants_json(&headers));
         headers.insert(header::ACCEPT, HeaderValue::from_static("Application/JSON"));
         assert!(!super::wants_json(&headers));
@@ -347,15 +288,11 @@ mod response_tests {
     #[test]
     fn redirects_preserve_status_and_reject_invalid_locations() {
         use axum::http::{header, StatusCode};
+
         let response = super::redirect_to("/library?search=a%20b");
+
         assert_eq!(response.status(), StatusCode::SEE_OTHER);
-        assert_eq!(
-            response.headers()[header::LOCATION],
-            "/library?search=a%20b"
-        );
-        assert_eq!(
-            super::redirect_to("/bad\r\nvalue").headers()[header::LOCATION],
-            "/"
-        );
+        assert_eq!(response.headers()[header::LOCATION], "/library?search=a%20b");
+        assert_eq!(super::redirect_to("/bad\r\nvalue").headers()[header::LOCATION], "/");
     }
 }

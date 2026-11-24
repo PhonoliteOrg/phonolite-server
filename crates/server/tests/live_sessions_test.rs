@@ -1,9 +1,10 @@
 //! Exercise the production auth store and connection lifetimes without starting
 //! listeners or linking the audio codec. Imported modules include their own
 //! regressions for revocation, expiry, restart, deduplication, and timeouts.
+
 #![allow(dead_code)]
 
-#[path = "../src/auth.rs"]
+#[path = "../src/auth/mod.rs"]
 mod auth;
 #[path = "../src/http.rs"]
 mod http;

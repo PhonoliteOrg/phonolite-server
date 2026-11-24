@@ -1,5 +1,6 @@
 //! Ephemeral playback liveness, independent of listening statistics and consent.
 //! Only a session digest and client identity are retained; no audio or history.
+
 use std::collections::HashMap;
 use std::time::{Duration, Instant};
 
@@ -37,35 +38,29 @@ impl PlaybackPresence {
         playing: bool,
         now: Instant,
     ) -> Result<bool, PresenceError> {
-        if client_id.is_empty()
-            || client_id.len() > 128
-            || client_id
-                .chars()
-                .any(|c| c.is_control() || c.is_whitespace())
-        {
+        if client_id.is_empty() || client_id.len() > 128 || client_id.chars().any(|c| c.is_control() || c.is_whitespace()) {
             return Err(PresenceError::InvalidClientId);
         }
+
         self.prune(now);
         let key = (session_digest.to_owned(), client_id.to_owned());
         if let Some(device) = self.devices.get_mut(&key) {
             if sequence <= device.sequence {
                 return Ok(false);
             }
+
             device.sequence = sequence;
             device.playing = playing;
             device.last_seen = now;
             return Ok(true);
         }
+
         if self.devices.len() >= MAX_DEVICES
-            || self
-                .devices
-                .keys()
-                .filter(|(session, _)| session == session_digest)
-                .count()
-                >= MAX_DEVICES_PER_SESSION
+            || self.devices.keys().filter(|(session, _)| session == session_digest).count() >= MAX_DEVICES_PER_SESSION
         {
             return Err(PresenceError::Capacity);
         }
+
         self.devices.insert(
             key,
             Device {
@@ -75,6 +70,7 @@ impl PlaybackPresence {
                 last_seen: now,
             },
         );
+
         Ok(true)
     }
 
@@ -82,10 +78,7 @@ impl PlaybackPresence {
         self.prune(now);
         self.devices
             .values()
-            .filter(|device| {
-                device.playing
-                    && now.saturating_duration_since(device.last_seen) < HEARTBEAT_TIMEOUT
-            })
+            .filter(|device| device.playing && now.saturating_duration_since(device.last_seen) < HEARTBEAT_TIMEOUT)
             .count() as u64
     }
 
@@ -94,15 +87,13 @@ impl PlaybackPresence {
     }
 
     pub(crate) fn clear_user_except(&mut self, user: &str, except_digest: Option<&str>) {
-        self.devices.retain(|(session, _), device| {
-            device.user_id != user || Some(session.as_str()) == except_digest
-        });
+        self.devices
+            .retain(|(session, _), device| device.user_id != user || Some(session.as_str()) == except_digest);
     }
 
     fn prune(&mut self, now: Instant) {
-        self.devices.retain(|_, device| {
-            now.saturating_duration_since(device.last_seen) < SEQUENCE_RETENTION
-        });
+        self.devices
+            .retain(|_, device| now.saturating_duration_since(device.last_seen) < SEQUENCE_RETENTION);
     }
 }
 
@@ -114,20 +105,12 @@ mod tests {
     fn counts_devices_under_the_same_account_and_session_independently() {
         let mut presence = PlaybackPresence::default();
         let now = Instant::now();
-        for (session, client) in [
-            ("token-a", "desktop"),
-            ("token-a", "phone"),
-            ("token-b", "desktop"),
-        ] {
-            assert_eq!(
-                presence.report("alice", session, client, 1, true, now),
-                Ok(true)
-            );
+        for (session, client) in [("token-a", "desktop"), ("token-a", "phone"), ("token-b", "desktop")] {
+            assert_eq!(presence.report("alice", session, client, 1, true, now), Ok(true));
         }
+
         assert_eq!(presence.playing_devices(now), 3);
-        presence
-            .report("alice", "token-a", "desktop", 2, false, now)
-            .unwrap();
+        presence.report("alice", "token-a", "desktop", 2, false, now).unwrap();
         assert_eq!(presence.playing_devices(now), 2);
         presence.clear_session("token-a");
         assert_eq!(presence.playing_devices(now), 1);
@@ -137,56 +120,23 @@ mod tests {
     fn heartbeat_expires_without_a_task_and_duplicate_or_delayed_reports_do_not_refresh_it() {
         let mut presence = PlaybackPresence::default();
         let now = Instant::now();
-        presence
-            .report("alice", "token", "desktop", 1, true, now)
-            .unwrap();
+        presence.report("alice", "token", "desktop", 1, true, now).unwrap();
+        assert_eq!(presence.playing_devices(now + HEARTBEAT_TIMEOUT - Duration::from_millis(1)), 1);
         assert_eq!(
-            presence.playing_devices(now + HEARTBEAT_TIMEOUT - Duration::from_millis(1)),
-            1
-        );
-        assert_eq!(
-            presence.report(
-                "alice",
-                "token",
-                "desktop",
-                1,
-                true,
-                now + Duration::from_secs(10)
-            ),
+            presence.report("alice", "token", "desktop", 1, true, now + Duration::from_secs(10)),
             Ok(false)
         );
         assert_eq!(presence.playing_devices(now + HEARTBEAT_TIMEOUT), 0);
         presence
-            .report(
-                "alice",
-                "token",
-                "desktop",
-                3,
-                false,
-                now + Duration::from_secs(16),
-            )
+            .report("alice", "token", "desktop", 3, false, now + Duration::from_secs(16))
             .unwrap();
         assert_eq!(
-            presence.report(
-                "alice",
-                "token",
-                "desktop",
-                2,
-                true,
-                now + Duration::from_secs(30)
-            ),
+            presence.report("alice", "token", "desktop", 2, true, now + Duration::from_secs(30)),
             Ok(false)
         );
         assert_eq!(presence.playing_devices(now + Duration::from_secs(30)), 0);
         presence
-            .report(
-                "alice",
-                "token",
-                "desktop",
-                4,
-                true,
-                now + Duration::from_secs(31),
-            )
+            .report("alice", "token", "desktop", 4, true, now + Duration::from_secs(31))
             .unwrap();
         assert_eq!(presence.playing_devices(now + Duration::from_secs(31)), 1);
     }
@@ -196,10 +146,9 @@ mod tests {
         let mut presence = PlaybackPresence::default();
         let now = Instant::now();
         for (user, session) in [("alice", "current"), ("alice", "other"), ("bob", "bob")] {
-            presence
-                .report(user, session, "client", 1, true, now)
-                .unwrap();
+            presence.report(user, session, "client", 1, true, now).unwrap();
         }
+
         presence.clear_user_except("alice", Some("current"));
         assert_eq!(presence.playing_devices(now), 2);
         presence.clear_user_except("alice", None);
@@ -216,18 +165,12 @@ mod tests {
                 Err(PresenceError::InvalidClientId)
             );
         }
+
         for client in 0..MAX_DEVICES_PER_SESSION {
-            presence
-                .report("alice", "token", &client.to_string(), 1, false, now)
-                .unwrap();
+            presence.report("alice", "token", &client.to_string(), 1, false, now).unwrap();
         }
-        assert_eq!(
-            presence.report("alice", "token", "extra", 1, true, now),
-            Err(PresenceError::Capacity)
-        );
-        assert_eq!(
-            presence.report("alice", "token", "extra", 1, true, now + SEQUENCE_RETENTION),
-            Ok(true)
-        );
+
+        assert_eq!(presence.report("alice", "token", "extra", 1, true, now), Err(PresenceError::Capacity));
+        assert_eq!(presence.report("alice", "token", "extra", 1, true, now + SEQUENCE_RETENTION), Ok(true));
     }
 }

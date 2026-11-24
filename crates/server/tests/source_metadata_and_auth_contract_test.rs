@@ -5,9 +5,9 @@ use support::{assert_contains_all, assert_contains_in_order, read_repo_file, rea
 #[test]
 fn metadata_provider_support_retry_policy_and_rate_limit_are_encoded() {
     let source = read_repo_files(&[
-        "crates/server/src/external.rs",
+        "crates/server/src/external/lookup.rs",
         "crates/server/src/musicbrainz_rate_limit.rs",
-        "crates/server/src/musicbrainz_album_artists.rs",
+        "crates/server/src/musicbrainz_album_artists/matching.rs",
         "crates/server/src/musicbrainz_http.rs",
     ]);
 
@@ -33,7 +33,11 @@ fn metadata_provider_support_retry_policy_and_rate_limit_are_encoded() {
 
 #[test]
 fn metadata_assets_cover_cache_and_refreshable_cache_headers_are_present() {
-    let source = read_repo_files(&["crates/server/src/scan.rs", "crates/server/src/assets.rs"]);
+    let source = read_repo_files(&[
+        "crates/server/src/scan/coordinator.rs",
+        "crates/server/src/scan/enrichment.rs",
+        "crates/server/src/assets.rs",
+    ]);
 
     assert_contains_all(
         &source,
@@ -66,7 +70,9 @@ fn metadata_update_events_are_exposed_and_emitted_per_object() {
         "crates/server/src/state.rs",
         "crates/server/src/api/mod.rs",
         "crates/server/src/api/library.rs",
-        "crates/server/src/scan.rs",
+        "crates/server/src/scan/coordinator.rs",
+        "crates/server/src/scan/sweep.rs",
+        "crates/server/src/scan/enrichment.rs",
         "crates/server/src/metadata_events.rs",
     ]);
 
@@ -96,7 +102,11 @@ fn metadata_update_events_are_exposed_and_emitted_per_object() {
 
 #[test]
 fn metadata_sweep_order_and_per_phase_budget_are_encoded() {
-    let scan = read_repo_file("crates/server/src/scan.rs");
+    let scan = read_repo_files(&[
+        "crates/server/src/scan/coordinator.rs",
+        "crates/server/src/scan/sweep.rs",
+        "crates/server/src/scan/tests.rs",
+    ]);
     let settings = read_repo_file("web/templates/settings.html");
 
     assert_contains_all(
@@ -138,7 +148,8 @@ fn metadata_sweep_order_and_per_phase_budget_are_encoded() {
 #[test]
 fn auth_roles_session_tokens_and_admin_cookie_flows_match_requirements() {
     let source = read_repo_files(&[
-        "crates/server/src/auth.rs",
+        "crates/server/src/auth/store.rs",
+        "crates/server/src/auth/sessions.rs",
         "crates/server/src/admin/mod.rs",
         "crates/server/src/admin/auth.rs",
         "crates/server/src/http.rs",

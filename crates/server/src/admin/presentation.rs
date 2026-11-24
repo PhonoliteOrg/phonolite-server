@@ -1,4 +1,5 @@
 //! Console templates, escaping, and display formatting.
+
 use axum::http::StatusCode;
 use axum::response::Response;
 
@@ -8,16 +9,9 @@ use crate::http::html_response;
 use crate::state::AppState;
 
 pub fn html_error(state: &AppState, status: StatusCode, message: String) -> Response {
-    let template = load_template(state, "templates/partials/error.html").unwrap_or_else(|_| {
-        "<div class=\"error-page\"><h2>Error {{status}}</h2><p>{{message}}</p></div>".to_string()
-    });
-    let body = apply_template(
-        template,
-        &[
-            ("status", status.as_u16().to_string()),
-            ("message", escape_html(&message)),
-        ],
-    );
+    let template = load_template(state, "templates/partials/error.html")
+        .unwrap_or_else(|_| "<div class=\"error-page\"><h2>Error {{status}}</h2><p>{{message}}</p></div>".to_string());
+    let body = apply_template(template, &[("status", status.as_u16().to_string()), ("message", escape_html(&message))]);
     let mut response = render_admin_response(state, status, "Error", &body, PageLayout::centered());
     response.extensions_mut().insert(ConsoleError(message));
     response
@@ -35,6 +29,7 @@ pub fn escape_html(input: &str) -> String {
             _ => out.push(ch),
         }
     }
+
     out
 }
 
@@ -54,27 +49,15 @@ pub struct PageLayout {
 
 impl PageLayout {
     pub fn standard() -> Self {
-        Self {
-            nav: true,
-            centered: false,
-        }
+        Self { nav: true, centered: false }
     }
 
     pub fn centered() -> Self {
-        Self {
-            nav: false,
-            centered: true,
-        }
+        Self { nav: false, centered: true }
     }
 }
 
-pub fn render_admin_response(
-    state: &AppState,
-    status: StatusCode,
-    title: &str,
-    content: &str,
-    layout: PageLayout,
-) -> Response {
+pub fn render_admin_response(state: &AppState, status: StatusCode, title: &str, content: &str, layout: PageLayout) -> Response {
     let nav_template = if layout.nav && !layout.centered {
         load_template(state, "templates/partials/nav.html").unwrap_or_default()
     } else {
@@ -89,7 +72,8 @@ pub fn render_admin_response(
     let html = match load_template(state, "templates/layout.html") {
         Ok(template) => render_view_template(template, &view),
         Err(err) => format!(
-            "<!DOCTYPE html><html><head><meta charset=\"utf-8\" /><title>{}</title></head><body><h1>Phonolite admin</h1><div>{}</div><pre>{}</pre></body></html>",
+            "<!DOCTYPE html><html><head><meta charset=\"utf-8\" /><title>{}</title></head><body>\
+                <h1>Phonolite admin</h1><div>{}</div><pre>{}</pre></body></html>",
             escape_html(title),
             content,
             escape_html(&err)
@@ -101,25 +85,12 @@ pub fn render_admin_response(
 }
 
 #[cfg(test)]
-fn render_page_template(
-    template: String,
-    title: &str,
-    content: &str,
-    layout: PageLayout,
-    nav_template: String,
-    footer: &str,
-) -> String {
+fn render_page_template(template: String, title: &str, content: &str, layout: PageLayout, nav_template: String, footer: &str) -> String {
     let view = build_page_view(title, content, layout, nav_template, footer);
     render_view_template(template, &view)
 }
 
-fn build_page_view(
-    title: &str,
-    content: &str,
-    layout: PageLayout,
-    nav_template: String,
-    footer: &str,
-) -> ConsoleView {
+fn build_page_view(title: &str, content: &str, layout: PageLayout, nav_template: String, footer: &str) -> ConsoleView {
     let page = title.to_ascii_lowercase();
     let current = |name: &str| {
         if page == name {
@@ -144,16 +115,13 @@ fn build_page_view(
     } else {
         String::new()
     };
+
     ConsoleView {
         title: title.to_string(),
         page,
         page_class: if layout.centered { "centered" } else { "" }.to_string(),
         nav,
-        footer: if layout.centered {
-            footer.to_string()
-        } else {
-            String::new()
-        },
+        footer: if layout.centered { footer.to_string() } else { String::new() },
         content: content.to_string(),
     }
 }
@@ -177,6 +145,7 @@ pub fn apply_template(mut template: String, replacements: &[(&str, String)]) -> 
         let token = format!("{{{{{}}}}}", key);
         template = template.replace(&token, value);
     }
+
     template
 }
 
@@ -191,13 +160,12 @@ pub fn url_escape(input: &str) -> String {
     let mut out = String::new();
     for byte in input.as_bytes() {
         match byte {
-            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => {
-                out.push(*byte as char)
-            }
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => out.push(*byte as char),
             b' ' => out.push_str("%20"),
             _ => out.push_str(&format!("%{:02X}", byte)),
         }
     }
+
     out
 }
 
@@ -205,6 +173,7 @@ pub fn format_duration_ms(duration_ms: u32) -> String {
     if duration_ms == 0 {
         return "-".to_string();
     }
+
     let total_secs = duration_ms / 1000;
     let hours = total_secs / 3600;
     let minutes = (total_secs % 3600) / 60;
@@ -224,9 +193,11 @@ pub fn truncate_text(value: &str, max: usize) -> String {
             out.push_str("...");
             return out;
         }
+
         out.push(ch);
         count += 1;
     }
+
     out
 }
 
@@ -309,22 +280,9 @@ mod tests {
         assert_eq!(json["page"], "settings");
         assert_eq!(json["page_class"], "");
         assert!(json["content"].as_str().unwrap().contains("{{page}}"));
-        assert_eq!(
-            json["nav"]
-                .as_str()
-                .unwrap()
-                .matches("aria-current=\"page\"")
-                .count(),
-            1
-        );
+        assert_eq!(json["nav"].as_str().unwrap().matches("aria-current=\"page\"").count(), 1);
 
-        let view = super::build_page_view(
-            "Login",
-            "form",
-            PageLayout::centered(),
-            "private nav".to_string(),
-            "footer",
-        );
+        let view = super::build_page_view("Login", "form", PageLayout::centered(), "private nav".to_string(), "footer");
         assert_eq!(view.page_class, "centered");
         assert!(view.nav.is_empty());
     }

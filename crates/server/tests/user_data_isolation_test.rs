@@ -5,7 +5,11 @@
 //! No socket, server process, or codec is needed. Catalog projections use a tiny
 //! temporary music library. This does not
 //! replace the authentication/session tests for the production auth middleware.
+
 #![allow(dead_code, unused_imports)]
+
+#[path = "../src/shutdown.rs"]
+mod shutdown;
 
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -19,9 +23,6 @@ use axum::routing::{get, post};
 use axum::{Json, Router};
 use serde_json::{json, Value};
 use tower::ServiceExt;
-
-#[path = "../src/shutdown.rs"]
-mod shutdown;
 
 mod state {
     use axum::http::StatusCode;
@@ -83,16 +84,8 @@ mod state {
 mod http {
     use super::*;
 
-    pub fn json_error(
-        status: StatusCode,
-        message: impl Into<String>,
-    ) -> (StatusCode, Json<crate::state::ErrorResponse>) {
-        (
-            status,
-            Json(crate::state::ErrorResponse {
-                error: message.into(),
-            }),
-        )
+    pub fn json_error(status: StatusCode, message: impl Into<String>) -> (StatusCode, Json<crate::state::ErrorResponse>) {
+        (status, Json(crate::state::ErrorResponse { error: message.into() }))
     }
 
     pub fn json_error_response(status: StatusCode, message: impl Into<String>) -> Response {
@@ -104,14 +97,7 @@ mod assets {
     use super::*;
 
     pub fn cover_response(data: Vec<u8>, mime: &str) -> Response {
-        (
-            [
-                (header::CONTENT_TYPE, mime),
-                (header::CACHE_CONTROL, "private, no-cache"),
-            ],
-            data,
-        )
-            .into_response()
+        ([(header::CONTENT_TYPE, mime), (header::CACHE_CONTROL, "private, no-cache")], data).into_response()
     }
 }
 
@@ -127,9 +113,9 @@ mod offline_metadata;
 mod player_api;
 #[path = "../src/shuffle.rs"]
 mod shuffle;
-#[path = "../src/stats_store.rs"]
+#[path = "../src/stats_store/mod.rs"]
 mod stats_store;
-#[path = "../src/user_data.rs"]
+#[path = "../src/user_data/mod.rs"]
 mod user_data;
 #[path = "../src/api/user_data.rs"]
 mod user_data_api;
@@ -137,15 +123,12 @@ mod user_data_api;
 mod views_api;
 
 async fn fixture_auth(mut request: Request, next: Next) -> Response {
-    let user_id = match request
-        .headers()
-        .get(header::AUTHORIZATION)
-        .and_then(|v| v.to_str().ok())
-    {
+    let user_id = match request.headers().get(header::AUTHORIZATION).and_then(|v| v.to_str().ok()) {
         Some("Bearer alice") => "alice",
         Some("Bearer bob") => "bob",
         _ => return StatusCode::UNAUTHORIZED.into_response(),
     };
+
     request.extensions_mut().insert(state::AuthContext {
         user: state::AuthUser { id: user_id.into() },
     });
@@ -178,6 +161,7 @@ async fn shutdown_rejects_a_new_playlist_without_writing_data() {
         }),
     )
     .await;
+
     assert_eq!(result.unwrap_err().0, StatusCode::SERVICE_UNAVAILABLE);
     assert!(store.list_playlists("alice").unwrap().is_empty());
 }
@@ -210,11 +194,7 @@ async fn an_admitted_playlist_write_survives_dropping_its_request_during_shutdow
         }),
     ));
     let admitted = tokio::time::timeout(std::time::Duration::from_secs(2), async {
-        while !shutdown
-            .pending_jobs()
-            .iter()
-            .any(|job| job.name == "playlist_create")
-        {
+        while !shutdown.pending_jobs().iter().any(|job| job.name == "playlist_create") {
             tokio::task::yield_now().await;
         }
     })
@@ -242,25 +222,18 @@ struct Fixture {
 
 impl Fixture {
     fn new() -> Self {
-        let path = std::env::temp_dir().join(format!(
-            "phonolite-api-isolation-{}.redb",
-            uuid::Uuid::new_v4()
-        ));
+        let path = std::env::temp_dir().join(format!("phonolite-api-isolation-{}.redb", uuid::Uuid::new_v4()));
         let store = user_data::UserDataStore::new(Arc::new(redb::Database::create(&path).unwrap()));
         store.init_tables().unwrap();
         let app = Router::new()
-            .route(
-                "/playlists",
-                get(user_data_api::list_playlists).post(user_data_api::create_playlist),
-            )
+            .route("/playlists", get(user_data_api::list_playlists).post(user_data_api::create_playlist))
             .route(
                 "/playlists/:id",
                 post(user_data_api::update_playlist).delete(user_data_api::delete_playlist),
             )
             .route(
                 "/playlists/:id/tracks",
-                post(user_data_api::add_playlist_tracks)
-                    .delete(user_data_api::remove_playlist_tracks),
+                post(user_data_api::add_playlist_tracks).delete(user_data_api::remove_playlist_tracks),
             )
             .route(
                 "/playlists/:id/cover",
@@ -269,10 +242,7 @@ impl Fixture {
                     .delete(user_data_api::delete_playlist_cover),
             )
             .route("/likes/batch", post(user_data_api::batch_update_likes))
-            .route(
-                "/likes/:id",
-                post(user_data_api::add_like).delete(user_data_api::remove_like),
-            )
+            .route("/likes/:id", post(user_data_api::add_like).delete(user_data_api::remove_like))
             .route(
                 "/settings",
                 get(player_api::get_playback_settings).post(player_api::update_playback_settings),
@@ -282,6 +252,7 @@ impl Fixture {
                 shutdown: Default::default(),
                 user_data: store.clone(),
             });
+
         Self {
             app: Some(app),
             store: Some(store),
@@ -302,21 +273,12 @@ impl Fixture {
             .map(|(_, state)| state)
     }
 
-    async fn request(
-        &self,
-        user: Option<&str>,
-        method: Method,
-        uri: &str,
-        content_type: &str,
-        body: impl Into<Body>,
-    ) -> Response {
-        let mut request = Request::builder()
-            .method(method)
-            .uri(uri)
-            .header(header::CONTENT_TYPE, content_type);
+    async fn request(&self, user: Option<&str>, method: Method, uri: &str, content_type: &str, body: impl Into<Body>) -> Response {
+        let mut request = Request::builder().method(method).uri(uri).header(header::CONTENT_TYPE, content_type);
         if let Some(user) = user {
             request = request.header(header::AUTHORIZATION, format!("Bearer {user}"));
         }
+
         // Caller-controlled identity hints must not override AuthContext.
         request = request.header("x-user-id", "bob");
         self.app
@@ -328,28 +290,11 @@ impl Fixture {
             .unwrap()
     }
 
-    async fn json(
-        &self,
-        user: &str,
-        method: Method,
-        uri: &str,
-        value: Value,
-    ) -> (StatusCode, Value) {
-        let response = self
-            .request(
-                Some(user),
-                method,
-                uri,
-                "application/json",
-                value.to_string(),
-            )
-            .await;
+    async fn json(&self, user: &str, method: Method, uri: &str, value: Value) -> (StatusCode, Value) {
+        let response = self.request(Some(user), method, uri, "application/json", value.to_string()).await;
         let status = response.status();
         let bytes = to_bytes(response.into_body(), usize::MAX).await.unwrap();
-        (
-            status,
-            serde_json::from_slice(&bytes).unwrap_or(Value::Null),
-        )
+        (status, serde_json::from_slice(&bytes).unwrap_or(Value::Null))
     }
 
     async fn create(&self, user: &str, name: &str) -> String {
@@ -369,9 +314,7 @@ impl Fixture {
     }
 
     async fn playlists(&self, user: &str) -> Vec<Value> {
-        let (status, value) = self
-            .json(user, Method::GET, "/playlists", Value::Null)
-            .await;
+        let (status, value) = self.json(user, Method::GET, "/playlists", Value::Null).await;
         assert_eq!(status, StatusCode::OK);
         value.as_array().unwrap().clone()
     }
@@ -390,6 +333,7 @@ async fn playlist_crud_uses_authenticated_owner_and_hides_foreign_ids() {
     let fixture = Fixture::new();
     let alice_id = fixture.create("alice", "Alice playlist").await;
     let bob_id = fixture.create("bob", "Bob playlist").await;
+
     assert_eq!(fixture.playlists("alice").await[0]["id"], alice_id);
     assert_eq!(fixture.playlists("bob").await[0]["id"], bob_id);
     assert_eq!(fixture.playlists("alice").await.len(), 1);
@@ -397,18 +341,10 @@ async fn playlist_crud_uses_authenticated_owner_and_hides_foreign_ids() {
 
     let uri = format!("/playlists/{alice_id}");
     let update = json!({"name":"stolen", "track_ids":["foreign"], "description":"changed", "user_id":"alice"});
-    assert_eq!(
-        fixture.json("bob", Method::POST, &uri, update).await.0,
-        StatusCode::NOT_FOUND
-    );
-    assert_eq!(
-        fixture
-            .json("bob", Method::DELETE, &uri, Value::Null)
-            .await
-            .0,
-        StatusCode::NOT_FOUND
-    );
+    assert_eq!(fixture.json("bob", Method::POST, &uri, update).await.0, StatusCode::NOT_FOUND);
+    assert_eq!(fixture.json("bob", Method::DELETE, &uri, Value::Null).await.0, StatusCode::NOT_FOUND);
     let alice = fixture.playlists("alice").await;
+
     assert_eq!(alice[0]["name"], "Alice playlist");
     assert_eq!(alice[0]["track_ids"], json!(["track-a"]));
     assert_eq!(alice[0]["description"], "private");
@@ -418,20 +354,20 @@ async fn playlist_crud_uses_authenticated_owner_and_hides_foreign_ids() {
             "alice",
             Method::POST,
             &uri,
-            json!({"name":"renamed", "track_ids":["track-b"], "description":"edited", "expected_revision":alice[0]["revision"]}),
+            json!({
+                "name": "renamed",
+                "track_ids": ["track-b"],
+                "description": "edited",
+                "expected_revision": alice[0]["revision"]
+            }),
         )
         .await;
+
     assert_eq!(status, StatusCode::OK);
     assert_eq!(updated["name"], "renamed");
     assert_eq!(updated["track_ids"], json!(["track-b"]));
     assert_eq!(updated["description"], "edited");
-    assert_eq!(
-        fixture
-            .json("alice", Method::DELETE, &uri, Value::Null)
-            .await
-            .0,
-        StatusCode::OK
-    );
+    assert_eq!(fixture.json("alice", Method::DELETE, &uri, Value::Null).await.0, StatusCode::OK);
     assert!(fixture.playlists("alice").await.is_empty());
     assert_eq!(fixture.playlists("bob").await[0]["id"], bob_id);
 }
@@ -444,80 +380,49 @@ async fn playlist_track_routes_merge_additions_and_require_a_current_version_for
     let tracks_uri = format!("{uri}/tracks");
     let initial = fixture.playlists("alice").await[0]["revision"].clone();
     for track in ["phone", "desktop"] {
-        let (status, playlist) = fixture
-            .json(
-                "alice",
-                Method::POST,
-                &tracks_uri,
-                json!({"track_ids":[track]}),
-            )
-            .await;
+        let (status, playlist) = fixture.json("alice", Method::POST, &tracks_uri, json!({"track_ids":[track]})).await;
         assert_eq!(status, StatusCode::OK, "{playlist}");
     }
+
     let revision = fixture.store().collection_revision("alice").unwrap();
     assert_eq!(
-        fixture
-            .json(
-                "alice",
-                Method::POST,
-                &tracks_uri,
-                json!({"track_ids":["phone"]})
-            )
-            .await
-            .0,
+        fixture.json("alice", Method::POST, &tracks_uri, json!({"track_ids":["phone"]})).await.0,
         StatusCode::OK
     );
+    assert_eq!(fixture.store().collection_revision("alice").unwrap(), revision);
     assert_eq!(
-        fixture.store().collection_revision("alice").unwrap(),
-        revision
-    );
-    assert_eq!(
-        fixture
-            .json(
-                "bob",
-                Method::POST,
-                &tracks_uri,
-                json!({"track_ids":["foreign"]})
-            )
-            .await
-            .0,
+        fixture.json("bob", Method::POST, &tracks_uri, json!({"track_ids":["foreign"]})).await.0,
         StatusCode::NOT_FOUND
     );
     assert_eq!(
-        fixture
-            .json("alice", Method::POST, &uri, json!({"track_ids":[]}))
-            .await
-            .0,
+        fixture.json("alice", Method::POST, &uri, json!({"track_ids":[]})).await.0,
         StatusCode::PRECONDITION_REQUIRED
     );
+    assert_eq!(
+        fixture
+            .json("alice", Method::POST, &uri, json!({"track_ids":[], "expected_revision":initial}))
+            .await
+            .0,
+        StatusCode::CONFLICT
+    );
+    let current = fixture.playlists("alice").await;
+    assert_eq!(current[0]["track_ids"], json!(["track-a", "phone", "desktop"]));
+    let (status, playlist) = fixture.json("alice", Method::DELETE, &tracks_uri, json!({"track_ids":["phone"]})).await;
+
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(playlist["track_ids"], json!(["track-a", "desktop"]));
     assert_eq!(
         fixture
             .json(
                 "alice",
                 Method::POST,
                 &uri,
-                json!({"track_ids":[], "expected_revision":initial})
+                json!({"track_ids":["desktop", "track-a"], "expected_revision":playlist["revision"]})
             )
             .await
             .0,
-        StatusCode::CONFLICT
+        StatusCode::OK
     );
-    let current = fixture.playlists("alice").await;
-    assert_eq!(
-        current[0]["track_ids"],
-        json!(["track-a", "phone", "desktop"])
-    );
-    let (status, playlist) = fixture
-        .json(
-            "alice",
-            Method::DELETE,
-            &tracks_uri,
-            json!({"track_ids":["phone"]}),
-        )
-        .await;
-    assert_eq!(status, StatusCode::OK);
-    assert_eq!(playlist["track_ids"], json!(["track-a", "desktop"]));
-    assert_eq!(fixture.json("alice", Method::POST, &uri, json!({"track_ids":["desktop", "track-a"], "expected_revision":playlist["revision"]})).await.0, StatusCode::OK);
 }
 
 #[tokio::test]
@@ -537,38 +442,20 @@ async fn foreign_playlist_cover_reads_replacements_and_deletes_are_rejected() {
     for method in [Method::GET, Method::PUT, Method::DELETE] {
         assert_eq!(
             fixture
-                .request(
-                    Some("bob"),
-                    method,
-                    &uri,
-                    "image/png",
-                    Bytes::from_static(b"bob-image")
-                )
+                .request(Some("bob"), method, &uri, "image/png", Bytes::from_static(b"bob-image"))
                 .await
                 .status(),
             StatusCode::NOT_FOUND
         );
     }
-    let response = fixture
-        .request(Some("alice"), Method::GET, &uri, "image/png", Body::empty())
-        .await;
+
+    let response = fixture.request(Some("alice"), Method::GET, &uri, "image/png", Body::empty()).await;
+
     assert_eq!(response.status(), StatusCode::OK);
     assert_eq!(response.headers()[header::CONTENT_TYPE], "image/png");
-    assert_eq!(
-        response.headers()[header::CACHE_CONTROL],
-        "private, no-store"
-    );
-    assert_eq!(
-        to_bytes(response.into_body(), usize::MAX).await.unwrap(),
-        image
-    );
-    assert_eq!(
-        fixture
-            .json("alice", Method::DELETE, &uri, Value::Null)
-            .await
-            .0,
-        StatusCode::OK
-    );
+    assert_eq!(response.headers()[header::CACHE_CONTROL], "private, no-store");
+    assert_eq!(to_bytes(response.into_body(), usize::MAX).await.unwrap(), image);
+    assert_eq!(fixture.json("alice", Method::DELETE, &uri, Value::Null).await.0, StatusCode::OK);
     assert_eq!(
         fixture
             .request(Some("alice"), Method::GET, &uri, "image/png", Body::empty())
@@ -596,30 +483,15 @@ async fn foreign_playlist_cover_reads_replacements_and_deletes_are_rejected() {
     );
     assert_eq!(
         fixture
-            .json(
-                "alice",
-                Method::DELETE,
-                &format!("/playlists/{alice_id}"),
-                Value::Null
-            )
+            .json("alice", Method::DELETE, &format!("/playlists/{alice_id}"), Value::Null)
             .await
             .0,
         StatusCode::OK
     );
-    assert!(fixture
-        .store()
-        .get_playlist_image("alice", &alice_id)
-        .unwrap()
-        .is_none());
+    assert!(fixture.store().get_playlist_image("alice", &alice_id).unwrap().is_none());
     assert_eq!(
         fixture
-            .request(
-                Some("bob"),
-                Method::GET,
-                &bob_uri,
-                "image/png",
-                Body::empty()
-            )
+            .request(Some("bob"), Method::GET, &bob_uri, "image/png", Body::empty())
             .await
             .status(),
         StatusCode::OK
@@ -631,60 +503,56 @@ async fn single_and_batch_likes_and_timestamps_are_account_scoped() {
     let fixture = Fixture::new();
     for user in ["alice", "bob"] {
         assert_eq!(
-            fixture
-                .json(user, Method::POST, "/likes/shared-track", Value::Null)
-                .await
-                .0,
+            fixture.json(user, Method::POST, "/likes/shared-track", Value::Null).await.0,
             StatusCode::OK
         );
     }
+
+    assert_eq!(
+        fixture.json("alice", Method::DELETE, "/likes/shared-track", Value::Null).await.0,
+        StatusCode::OK
+    );
+    assert!(fixture.store().list_likes("alice").unwrap().is_empty());
+    assert_eq!(fixture.store().list_likes("bob").unwrap(), vec!["shared-track"]);
+
+    let (status, batch) = fixture
+        .json(
+            "alice",
+            Method::POST,
+            "/likes/batch",
+            json!({
+                "user_id":"bob", "items":[
+                    {"track_id":" alice-only ", "liked":true, "updated_at":9000000000000000_u64, "user_id":"bob"},
+                    {"track_id":"shared-track", "liked":false},
+                    {"track_id":"   ", "liked":true}
+                ]
+            }),
+        )
+        .await;
+
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(batch.as_array().unwrap().len(), 2);
+    assert_eq!(batch[0]["track_id"], "alice-only");
+    assert_eq!(fixture.store().list_likes("alice").unwrap(), vec!["alice-only"]);
+    assert_eq!(fixture.store().list_likes("bob").unwrap(), vec!["shared-track"]);
+    let bob_state = fixture.like_state("bob", "shared-track").unwrap();
+
     assert_eq!(
         fixture
-            .json("alice", Method::DELETE, "/likes/shared-track", Value::Null)
+            .json(
+                "alice",
+                Method::POST,
+                "/likes/batch",
+                json!({"items":[{"track_id":"shared-track", "liked":true, "updated_at":9000000000000001_u64}]})
+            )
             .await
             .0,
         StatusCode::OK
     );
-    assert!(fixture.store().list_likes("alice").unwrap().is_empty());
-    assert_eq!(
-        fixture.store().list_likes("bob").unwrap(),
-        vec!["shared-track"]
-    );
-
-    let (status, batch) = fixture.json("alice", Method::POST, "/likes/batch", json!({
-        "user_id":"bob", "items":[
-            {"track_id":" alice-only ", "liked":true, "updated_at":9000000000000000_u64, "user_id":"bob"},
-            {"track_id":"shared-track", "liked":false},
-            {"track_id":"   ", "liked":true}
-        ]
-    })).await;
-    assert_eq!(status, StatusCode::OK);
-    assert_eq!(batch.as_array().unwrap().len(), 2);
-    assert_eq!(batch[0]["track_id"], "alice-only");
-    assert_eq!(
-        fixture.store().list_likes("alice").unwrap(),
-        vec!["alice-only"]
-    );
-    assert_eq!(
-        fixture.store().list_likes("bob").unwrap(),
-        vec!["shared-track"]
-    );
-    let bob_state = fixture.like_state("bob", "shared-track").unwrap();
-
-    assert_eq!(fixture.json("alice", Method::POST, "/likes/batch", json!({"items":[{"track_id":"shared-track", "liked":true, "updated_at":9000000000000001_u64}]})).await.0, StatusCode::OK);
-    assert_eq!(
-        fixture
-            .like_state("bob", "shared-track")
-            .unwrap()
-            .updated_at,
-        bob_state.updated_at
-    );
+    assert_eq!(fixture.like_state("bob", "shared-track").unwrap().updated_at, bob_state.updated_at);
     assert!(fixture.like_state("bob", "alice-only").is_none());
     assert_eq!(
-        fixture
-            .json("bob", Method::DELETE, "/likes/shared-track", Value::Null)
-            .await
-            .0,
+        fixture.json("bob", Method::DELETE, "/likes/shared-track", Value::Null).await.0,
         StatusCode::OK
     );
     assert!(fixture.store().list_likes("bob").unwrap().is_empty());
@@ -695,69 +563,32 @@ async fn single_and_batch_likes_and_timestamps_are_account_scoped() {
 async fn repeat_settings_use_auth_context_and_reject_invalid_values() {
     let fixture = Fixture::new();
     for user in ["alice", "bob"] {
-        let (status, value) = fixture
-            .json(user, Method::GET, "/settings", Value::Null)
-            .await;
+        let (status, value) = fixture.json(user, Method::GET, "/settings", Value::Null).await;
         assert_eq!(status, StatusCode::OK);
         assert_eq!(value["repeat_mode"], "off");
     }
+
     assert_eq!(
         fixture
-            .json(
-                "alice",
-                Method::POST,
-                "/settings",
-                json!({"repeat_mode":"one", "user_id":"bob"})
-            )
+            .json("alice", Method::POST, "/settings", json!({"repeat_mode":"one", "user_id":"bob"}))
             .await
             .0,
         StatusCode::OK
     );
+    assert_eq!(fixture.json("bob", Method::GET, "/settings", Value::Null).await.1["repeat_mode"], "off");
     assert_eq!(
         fixture
-            .json("bob", Method::GET, "/settings", Value::Null)
-            .await
-            .1["repeat_mode"],
-        "off"
-    );
-    assert_eq!(
-        fixture
-            .json(
-                "bob",
-                Method::POST,
-                "/settings",
-                json!({"repeat_mode":"off", "user_id":"alice"})
-            )
+            .json("bob", Method::POST, "/settings", json!({"repeat_mode":"off", "user_id":"alice"}))
             .await
             .0,
         StatusCode::OK
     );
+    assert_eq!(fixture.json("alice", Method::GET, "/settings", Value::Null).await.1["repeat_mode"], "one");
     assert_eq!(
-        fixture
-            .json("alice", Method::GET, "/settings", Value::Null)
-            .await
-            .1["repeat_mode"],
-        "one"
-    );
-    assert_eq!(
-        fixture
-            .json(
-                "alice",
-                Method::POST,
-                "/settings",
-                json!({"repeat_mode":"all"})
-            )
-            .await
-            .0,
+        fixture.json("alice", Method::POST, "/settings", json!({"repeat_mode":"all"})).await.0,
         StatusCode::BAD_REQUEST
     );
-    assert_eq!(
-        fixture
-            .json("alice", Method::GET, "/settings", Value::Null)
-            .await
-            .1["repeat_mode"],
-        "one"
-    );
+    assert_eq!(fixture.json("alice", Method::GET, "/settings", Value::Null).await.1["repeat_mode"], "one");
 }
 
 #[tokio::test]
@@ -765,103 +596,44 @@ async fn fixture_requires_an_authenticated_identity_before_personalization_handl
     let fixture = Fixture::new();
     let alice_id = fixture.create("alice", "Private").await;
     for (method, uri, content_type, body) in [
-        (
-            Method::GET,
-            "/playlists".to_string(),
-            "application/json",
-            "null",
-        ),
-        (
-            Method::POST,
-            "/playlists".to_string(),
-            "application/json",
-            r#"{"name":"anonymous"}"#,
-        ),
+        (Method::GET, "/playlists".to_string(), "application/json", "null"),
+        (Method::POST, "/playlists".to_string(), "application/json", r#"{"name":"anonymous"}"#),
         (
             Method::POST,
             format!("/playlists/{alice_id}"),
             "application/json",
             r#"{"name":"anonymous"}"#,
         ),
-        (
-            Method::DELETE,
-            format!("/playlists/{alice_id}"),
-            "application/json",
-            "null",
-        ),
-        (
-            Method::GET,
-            format!("/playlists/{alice_id}/cover"),
-            "image/png",
-            "image",
-        ),
-        (
-            Method::PUT,
-            format!("/playlists/{alice_id}/cover"),
-            "image/png",
-            "image",
-        ),
-        (
-            Method::DELETE,
-            format!("/playlists/{alice_id}/cover"),
-            "application/json",
-            "null",
-        ),
-        (
-            Method::POST,
-            "/likes/track".to_string(),
-            "application/json",
-            "null",
-        ),
-        (
-            Method::DELETE,
-            "/likes/track".to_string(),
-            "application/json",
-            "null",
-        ),
+        (Method::DELETE, format!("/playlists/{alice_id}"), "application/json", "null"),
+        (Method::GET, format!("/playlists/{alice_id}/cover"), "image/png", "image"),
+        (Method::PUT, format!("/playlists/{alice_id}/cover"), "image/png", "image"),
+        (Method::DELETE, format!("/playlists/{alice_id}/cover"), "application/json", "null"),
+        (Method::POST, "/likes/track".to_string(), "application/json", "null"),
+        (Method::DELETE, "/likes/track".to_string(), "application/json", "null"),
         (
             Method::POST,
             "/likes/batch".to_string(),
             "application/json",
             r#"{"items":[{"track_id":"track","liked":true}]}"#,
         ),
-        (
-            Method::GET,
-            "/settings".to_string(),
-            "application/json",
-            "null",
-        ),
-        (
-            Method::POST,
-            "/settings".to_string(),
-            "application/json",
-            r#"{"repeat_mode":"one"}"#,
-        ),
+        (Method::GET, "/settings".to_string(), "application/json", "null"),
+        (Method::POST, "/settings".to_string(), "application/json", r#"{"repeat_mode":"one"}"#),
     ] {
         assert_eq!(
-            fixture
-                .request(None, method, &uri, content_type, body)
-                .await
-                .status(),
+            fixture.request(None, method, &uri, content_type, body).await.status(),
             StatusCode::UNAUTHORIZED
         );
     }
+
     assert_eq!(fixture.playlists("alice").await[0]["name"], "Private");
     assert!(fixture.store().list_likes("alice").unwrap().is_empty());
-    assert!(fixture
-        .store()
-        .get_playback_settings("alice")
-        .unwrap()
-        .is_none());
+    assert!(fixture.store().get_playback_settings("alice").unwrap().is_none());
 }
 
 #[test]
 fn catalog_flags_liked_shuffle_and_offline_metadata_use_the_same_user_scope() {
     let fixture = Fixture::new();
-    let directory = std::env::temp_dir().join(format!(
-        "phonolite-catalog-isolation-{}",
-        uuid::Uuid::new_v4()
-    ));
+    let directory = std::env::temp_dir().join(format!("phonolite-catalog-isolation-{}", uuid::Uuid::new_v4()));
     let music = directory.join("music");
     let album = music.join("Artist").join("Album");
     std::fs::create_dir_all(&album).unwrap();
@@ -869,12 +641,10 @@ fn catalog_flags_liked_shuffle_and_offline_metadata_use_the_same_user_scope() {
     for name in ["First.mp3", "Second.mp3"] {
         std::fs::write(album.join(name), b"catalog isolation fixture").unwrap();
     }
+
     {
-        let (library, _) = library::Library::load_or_scan(
-            vec![library::LibraryRoot::new(String::new(), music)],
-            directory.join("library.redb"),
-        )
-        .unwrap();
+        let (library, _) =
+            library::Library::load_or_scan(vec![library::LibraryRoot::new(String::new(), music)], directory.join("library.redb")).unwrap();
         let tracks = library.list_tracks(None, 10, 0).unwrap().0;
         assert_eq!(tracks.len(), 2);
         let first_id = tracks[0].id.clone();
@@ -894,44 +664,27 @@ fn catalog_flags_liked_shuffle_and_offline_metadata_use_the_same_user_scope() {
             user_data: fixture.store().clone(),
         };
 
-        for (user, liked_id, playlist_id) in [
-            ("alice", &first_id, &second_id),
-            ("bob", &second_id, &first_id),
-        ] {
+        for (user, liked_id, playlist_id) in [("alice", &first_id, &second_id), ("bob", &second_id, &first_id)] {
             let liked = views_api::liked_set(&state, user).unwrap();
             let playlists = views_api::playlist_set(&state, user).unwrap();
             assert_eq!(liked, [liked_id.clone()].into_iter().collect());
             assert_eq!(playlists, [playlist_id.clone()].into_iter().collect());
-            let views =
-                library_views::build_track_views(&library, &tracks, &liked, &playlists).unwrap();
+            let views = library_views::build_track_views(&library, &tracks, &liked, &playlists).unwrap();
             for view in views {
                 assert_eq!(view.liked, &view.id == liked_id);
                 assert_eq!(view.in_playlists, &view.id == playlist_id);
             }
-            let queue = shuffle::build_shuffle_queue(
-                &library,
-                shuffle::ShuffleMode::Liked,
-                None,
-                None,
-                &[],
-                &[],
-                &liked,
-            )
-            .unwrap();
-            assert_eq!(
-                queue.iter().map(|track| &track.id).collect::<Vec<_>>(),
-                vec![liked_id]
-            );
+
+            let queue = shuffle::build_shuffle_queue(&library, shuffle::ShuffleMode::Liked, None, None, &[], &[], &liked).unwrap();
+            assert_eq!(queue.iter().map(|track| &track.id).collect::<Vec<_>>(), vec![liked_id]);
             for track in &tracks {
-                let metadata = offline_metadata::offline_metadata_for_track(
-                    &library, track, &liked, &playlists,
-                )
-                .unwrap();
+                let metadata = offline_metadata::offline_metadata_for_track(&library, track, &liked, &playlists).unwrap();
                 assert_eq!(metadata.track.liked, &track.id == liked_id);
                 assert_eq!(metadata.track.in_playlists, &track.id == playlist_id);
             }
         }
     }
+
     std::fs::remove_dir_all(directory).unwrap();
 }
 
@@ -940,48 +693,48 @@ fn statistics_keep_same_device_uploads_snapshots_preferences_and_resets_separate
     use sha2::{Digest, Sha256};
     use stats_store::{CounterBatch, DevicePreference, StatsError, StatsStore};
 
-    let path = std::env::temp_dir().join(format!(
-        "phonolite-statistics-isolation-{}.redb",
-        uuid::Uuid::new_v4()
-    ));
+    let path = std::env::temp_dir().join(format!("phonolite-statistics-isolation-{}.redb", uuid::Uuid::new_v4()));
+
     {
         let store = StatsStore::new(Arc::new(redb::Database::create(&path).unwrap()));
         store.init_tables().unwrap();
         for user in ["alice", "bob"] {
             store.activate_counters(user, "same-device", 1).unwrap();
         }
-        let metadata = json!({"track_id":"track", "title":"Song", "artist_id":"artist", "artist_name":"Artist", "album_id":"album", "album_title":"Album", "genres":[], "artists":[], "track_duration_ms":180000});
-        let id = format!(
-            "{:x}",
-            Sha256::digest(serde_json::to_vec(&metadata).unwrap())
-        );
+
+        let metadata = json!({
+            "track_id": "track",
+            "title": "Song",
+            "artist_id": "artist",
+            "artist_name": "Artist",
+            "album_id": "album",
+            "album_title": "Album",
+            "genres": [],
+            "artists": [],
+            "track_duration_ms": 180000
+        });
+        let id = format!("{:x}", Sha256::digest(serde_json::to_vec(&metadata).unwrap()));
         let batch = |sequence: u64, milliseconds: u64| -> CounterBatch {
             serde_json::from_value(json!({
                 "device_id":"same-device", "history_generation":1, "collection_revision":0,
                 "batch_sequence":sequence, "rule_version":3,
                 "metadata":{(id.clone()):metadata.clone()},
-                "contributions":[{"year":2026, "month":10, "metadata_id":id.clone(), "listened_ms":milliseconds, "plays":1, "genre_ms":{}}]
-            })).unwrap()
+                "contributions":[{
+                    "year": 2026,
+                    "month": 10,
+                    "metadata_id": id.clone(),
+                    "listened_ms": milliseconds,
+                    "plays": 1,
+                    "genre_ms": {}
+                }]
+            }))
+            .unwrap()
         };
         store.ingest_counters("alice", &batch(1, 15001)).unwrap();
         assert!(store.get_period("bob", 2026, Some(10)).unwrap().is_none());
         store.ingest_counters("bob", &batch(1, 9001)).unwrap();
-        assert_eq!(
-            store
-                .get_period("alice", 2026, Some(10))
-                .unwrap()
-                .unwrap()
-                .total_ms,
-            15001
-        );
-        assert_eq!(
-            store
-                .get_period("bob", 2026, Some(10))
-                .unwrap()
-                .unwrap()
-                .total_ms,
-            9001
-        );
+        assert_eq!(store.get_period("alice", 2026, Some(10)).unwrap().unwrap().total_ms, 15001);
+        assert_eq!(store.get_period("bob", 2026, Some(10)).unwrap().unwrap().total_ms, 9001);
         store
             .set_device_preference(
                 "alice",
@@ -992,29 +745,16 @@ fn statistics_keep_same_device_uploads_snapshots_preferences_and_resets_separate
                 },
             )
             .unwrap();
-        assert!(matches!(
-            store.ingest_counters("alice", &batch(2, 1000)),
-            Err(StatsError::DeviceDisabled)
-        ));
+        assert!(matches!(store.ingest_counters("alice", &batch(2, 1000)), Err(StatsError::DeviceDisabled)));
         store.ingest_counters("bob", &batch(2, 2000)).unwrap();
-        let alice = store
-            .counter_snapshot("alice", "same-device", 2026, 10, None, "", 200)
-            .unwrap();
-        let bob = store
-            .counter_snapshot("bob", "same-device", 2026, 10, None, "", 200)
-            .unwrap();
+        let alice = store.counter_snapshot("alice", "same-device", 2026, 10, None, "", 200).unwrap();
+        let bob = store.counter_snapshot("bob", "same-device", 2026, 10, None, "", 200).unwrap();
         assert_eq!(alice.contributions[0].listened_ms, 15001);
         assert_eq!(bob.contributions[0].listened_ms, 11001);
         store.reset_history("alice", 1).unwrap();
         assert!(store.get_period("alice", 2026, Some(10)).unwrap().is_none());
-        assert_eq!(
-            store
-                .get_period("bob", 2026, Some(10))
-                .unwrap()
-                .unwrap()
-                .total_ms,
-            11001
-        );
+        assert_eq!(store.get_period("bob", 2026, Some(10)).unwrap().unwrap().total_ms, 11001);
     }
+
     std::fs::remove_file(path).unwrap();
 }

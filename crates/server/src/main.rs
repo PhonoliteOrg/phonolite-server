@@ -54,26 +54,25 @@ mod workers;
 use std::sync::Arc;
 use std::time::Duration;
 
+use axum::Router;
+use library::Library;
+use parking_lot::RwLock;
+use reqwest::Client;
+use tower_http::request_id::{MakeRequestUuid, SetRequestIdLayer};
+use tower_http::trace::TraceLayer;
+use tracing::{info, warn};
+
 use activity_store::ActivityStore;
 use admin::admin_router;
 use api::api_router;
 use auth::AuthStore;
-use axum::Router;
-use config::{
-    bind_target, config_path_from_env, load_or_create_config, resolve_music_roots, resolve_path,
-};
+use config::{bind_target, config_path_from_env, load_or_create_config, resolve_music_roots, resolve_path};
 use download_jobs::DownloadJobStore;
-use library::Library;
 use metadata_events::MetadataEventBus;
-use parking_lot::RwLock;
-use reqwest::Client;
 use scan::{set_library_missing, start_index};
 use state::{AppState, LibraryState, LibraryStatus};
 use stats_store::StatsStore;
 use stream_cache::StreamCache;
-use tower_http::request_id::{MakeRequestUuid, SetRequestIdLayer};
-use tower_http::trace::TraceLayer;
-use tracing::{info, warn};
 use user_data::UserDataStore;
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
@@ -81,15 +80,15 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     if let Some(result) = watch::dispatch_if_worker() {
         return result.map_err(Into::into);
     }
+
     if let Some(result) = workers::dispatch_if_worker() {
         return result.map_err(Into::into);
     }
+
     // Tokio's implicit runtime Drop waits forever for blocking tasks. Most work
     // cooperates with cancellation; a stalled filesystem/codec call must not
     // prevent the service manager from finishing a stop indefinitely.
-    let runtime = tokio::runtime::Builder::new_multi_thread()
-        .enable_all()
-        .build()?;
+    let runtime = tokio::runtime::Builder::new_multi_thread().enable_all().build()?;
     let shutdown = shutdown::Shutdown::new();
     let mut drained = false;
     let mut signals = None;
@@ -102,6 +101,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         } else {
             info!("Shutdown cleanup complete.");
         }
+
         result
     });
     runtime.shutdown_timeout(shutdown::RUNTIME_TIMEOUT);
@@ -111,33 +111,42 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         if !drained {
             return Err("Restart cancelled because durable shutdown work did not finish; start the server manually.".into());
         }
+
         process_control::spawn_restart().map_err(std::io::Error::other)?;
     }
+
     result
+}
+
+enum StartupCommand<'a> {
+    Serve,
+    SetupAdmin(&'a str),
+    RenewCertificate,
+}
+
+impl<'a> StartupCommand<'a> {
+    fn parse(args: &'a [String]) -> Result<Self, &'static str> {
+        match args {
+            [] => Ok(Self::Serve),
+            [flag, username] if flag == "--setup-admin" => Ok(Self::SetupAdmin(username)),
+            [flag] if flag == "--renew-certificate" => Ok(Self::RenewCertificate),
+            _ => Err("usage: phonolite-server [--setup-admin USER | --renew-certificate]"),
+        }
+    }
 }
 
 async fn run(shutdown: shutdown::Shutdown) -> Result<(), Box<dyn std::error::Error>> {
     let process_metrics = process_metrics::ProcessMetrics::new();
-    let args: Vec<String> = std::env::args().collect();
-    match args.get(1).map(String::as_str) {
-        None => {}
-        Some("--setup-admin") if args.len() == 3 => {}
-        Some("--renew-certificate") if args.len() == 2 => {}
-        _ => {
-            return Err("usage: phonolite-server [--setup-admin USER | --renew-certificate]".into())
-        }
-    }
+    let args: Vec<_> = std::env::args().skip(1).collect();
+    let command = StartupCommand::parse(&args)?;
     let config_path = config_path_from_env();
     let (config, created) = load_or_create_config(&config_path)?;
-    let (log_dir, log_control) = logging::init_logging(&config_path, &config)
-        .map_err(|err| std::io::Error::new(std::io::ErrorKind::Other, err))?;
+    let (log_dir, log_control) = logging::init_logging(&config_path, &config).map_err(|err| std::io::Error::new(std::io::ErrorKind::Other, err))?;
     let config_store = Arc::new(RwLock::new(config.clone()));
 
-    if args.get(1).map(String::as_str) == Some("--renew-certificate") {
+    if let StartupCommand::RenewCertificate = command {
         tls::renew(&config, &config_path)?;
-        println!(
-            "Certificate renewed with the existing server key. Restart the server when ready."
-        );
+        println!("Certificate renewed with the existing server key. Restart the server when ready.");
         return Ok(());
     }
 
@@ -146,14 +155,11 @@ async fn run(shutdown: shutdown::Shutdown) -> Result<(), Box<dyn std::error::Err
     } else {
         info!("Loaded config from {:?}", config_path);
     }
+
     info!("Logging to {}", log_dir.display());
 
     let index_path_value = config.index_path.trim();
-    let index_path_value = if index_path_value.is_empty() {
-        "library.redb"
-    } else {
-        index_path_value
-    };
+    let index_path_value = if index_path_value.is_empty() { "library.redb" } else { index_path_value };
     let port = if config.port == 0 { 3000 } else { config.port };
     let bind_addr = bind_target(config.bind_addr.as_deref(), port);
     let session_ttl_secs = if config.session_ttl_secs == 0 {
@@ -169,6 +175,7 @@ async fn run(shutdown: shutdown::Shutdown) -> Result<(), Box<dyn std::error::Err
             std::fs::create_dir_all(parent)?;
         }
     }
+
     // A replacement process must wait before acquiring the previous process's
     // database locks, rather than delaying only after initialization.
     if let Ok(delay_ms) = std::env::var("PHONOLITE_START_DELAY_MS") {
@@ -178,13 +185,13 @@ async fn run(shutdown: shutdown::Shutdown) -> Result<(), Box<dyn std::error::Err
             }
         }
     }
-    let db = Library::open_db_with_cache(
-        &index_path,
-        config.resources.catalogue_database_mib * resources::MIB,
-    )?;
+
+    let db = Library::open_db_with_cache(&index_path, config.resources.catalogue_database_mib * resources::MIB)?;
+
     if shutdown.is_cancelled() {
         return Ok(());
     }
+
     library::recover_interrupted_metadata_attempts(&db)?;
     tls::harden_file(&index_path)?;
     let auth = AuthStore::new(Arc::clone(&db), session_ttl);
@@ -192,27 +199,28 @@ async fn run(shutdown: shutdown::Shutdown) -> Result<(), Box<dyn std::error::Err
         .map_err(|error| std::io::Error::new(std::io::ErrorKind::InvalidData, error.to_string()))?;
     let security = security::SecurityState::new(auth.opaque_setup()?);
     let enrolled = auth.has_any_user()?;
-    if tls::activate_pending_rotation(&config, &config_path, || {
-        auth.clear_sessions().map_err(|error| error.to_string())
-    })? {
+    if tls::activate_pending_rotation(&config, &config_path, || auth.clear_sessions().map_err(|error| error.to_string()))? {
         info!("Server TLS identity rotated; all previous sessions revoked.");
     }
+
     let (cert_path, key_path) = tls::identity(&config, &config_path, enrolled)?;
-    if args.get(1).map(String::as_str) == Some("--setup-admin") {
-        let username = args.get(2).ok_or("provide a username")?;
+
+    if let StartupCommand::SetupAdmin(username) = command {
         let password = zeroize::Zeroizing::new(rpassword::prompt_password("Password: ")?);
-        let confirmation =
-            zeroize::Zeroizing::new(rpassword::prompt_password("Confirm password: ")?);
+        let confirmation = zeroize::Zeroizing::new(rpassword::prompt_password("Confirm password: ")?);
         if *password != *confirmation {
             return Err("passwords do not match".into());
         }
+
         auth.create_superadmin(username, &password)?;
         println!("Initial account created. No server was started.");
         return Ok(());
     }
+
     if let Err(err) = auth.ensure_superadmin() {
         warn!("Failed to ensure superadmin: {}", err);
     }
+
     let activity = ActivityStore::new(Arc::clone(&db));
     if let Err(err) = activity.init_tables() {
         warn!("Failed to create activity table: {}", err);
@@ -224,6 +232,7 @@ async fn run(shutdown: shutdown::Shutdown) -> Result<(), Box<dyn std::error::Err
             std::fs::create_dir_all(parent)?;
         }
     }
+
     let user_db = Arc::new(user_data::open_or_create_db_with_cache(
         &user_db_path,
         config.resources.user_database_mib * resources::MIB,
@@ -232,6 +241,7 @@ async fn run(shutdown: shutdown::Shutdown) -> Result<(), Box<dyn std::error::Err
     if let Err(err) = user_data.init_tables() {
         warn!("Failed to create user data tables: {:?}", err);
     }
+
     let download_jobs = DownloadJobStore::new(Arc::clone(&user_db));
     if let Err(err) = download_jobs.init_tables() {
         warn!("Failed to create download job tables: {}", err);
@@ -243,6 +253,7 @@ async fn run(shutdown: shutdown::Shutdown) -> Result<(), Box<dyn std::error::Err
             std::fs::create_dir_all(parent)?;
         }
     }
+
     let stats_db = Arc::new(user_data::open_or_create_db_with_cache(
         &stats_db_path,
         config.resources.statistics_database_mib * resources::MIB,
@@ -251,6 +262,7 @@ async fn run(shutdown: shutdown::Shutdown) -> Result<(), Box<dyn std::error::Err
     if let Err(err) = stats.init_tables() {
         warn!("Failed to create stats tables: {:?}", err);
     }
+
     let external_client = Client::builder().user_agent("phonolite/0.1").build()?;
     let stream_cache_dir = resolve_path(&config_path, &config.stream_cache_dir);
     let stream_cache = StreamCache::new(stream_cache_dir, config.stream_cache_enabled)
@@ -262,9 +274,11 @@ async fn run(shutdown: shutdown::Shutdown) -> Result<(), Box<dyn std::error::Err
         metadata_work: Default::default(),
     }));
     let watcher = Arc::new(RwLock::new(None));
+
     if shutdown.is_cancelled() {
         return Ok(());
     }
+
     let state = AppState {
         shutdown: shutdown.clone(),
         process_metrics,
@@ -283,8 +297,7 @@ async fn run(shutdown: shutdown::Shutdown) -> Result<(), Box<dyn std::error::Err
         stream_cache,
         metadata_events: MetadataEventBus::new(1024),
         metadata_coordinator: Default::default(),
-        shuffle_sessions: crate::shuffle_sessions::ShuffleSessionStore::new()
-            .with_shutdown(shutdown.clone()),
+        shuffle_sessions: crate::shuffle_sessions::ShuffleSessionStore::new().with_shutdown(shutdown.clone()),
         download_jobs,
         backup_jobs: Default::default(),
         resources: Arc::new(resources::Resources::new(&config.resources)),
@@ -350,10 +363,7 @@ async fn run(shutdown: shutdown::Shutdown) -> Result<(), Box<dyn std::error::Err
             }
         });
         let listener = tokio::net::TcpListener::bind(&bind_addr).await?;
-        info!(
-            "HTTPS listening on {}; administration listening on {}",
-            bind_addr, admin_address
-        );
+        info!("HTTPS listening on {}; administration listening on {}", bind_addr, admin_address);
         tls::serve(
             listener,
             app,
@@ -374,4 +384,21 @@ async fn run(shutdown: shutdown::Shutdown) -> Result<(), Box<dyn std::error::Err
     let watcher = state.watcher.write().take();
     drop(watcher);
     result
+}
+
+#[cfg(test)]
+mod startup_tests {
+    use super::StartupCommand;
+
+    #[test]
+    fn startup_arguments_select_a_command_with_its_required_inputs() {
+        assert!(matches!(StartupCommand::parse(&[]), Ok(StartupCommand::Serve)));
+        let setup = ["--setup-admin".into(), "listener".into()];
+        assert!(matches!(StartupCommand::parse(&setup), Ok(StartupCommand::SetupAdmin("listener"))));
+        assert!(StartupCommand::parse(&setup[..1]).is_err());
+        let renew = ["--renew-certificate".into(), "extra".into()];
+        assert!(matches!(StartupCommand::parse(&renew[..1]), Ok(StartupCommand::RenewCertificate)));
+        assert!(StartupCommand::parse(&renew).is_err());
+        assert!(StartupCommand::parse(&["--unknown".into()]).is_err());
+    }
 }

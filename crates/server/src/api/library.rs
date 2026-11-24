@@ -16,20 +16,17 @@ use strsim::normalized_levenshtein;
 use tokio::sync::broadcast;
 use unicode_normalization::{char::is_combining_mark, UnicodeNormalization};
 
-use crate::assets::{
-    metadata_root_path, resolve_artist_banner_source, resolve_artist_cover_source,
-    resolve_artist_logo_source, resolve_cover_source, CoverCacheKey,
-};
-use crate::http::{json_error, json_error_response};
-use crate::shuffle::{build_shuffle_queue, ShuffleError, ShuffleMode};
-use crate::state::{
-    AppState, ArtistCoverQuery, AuthContext, JsonResult, SearchQuery, SearchResult, ShuffleQuery,
-};
-
 use super::{
     library_or_json_error, library_or_response,
-    views::{build_album_view, build_track_views, liked_set, playlist_set, AlbumView, TrackView},
+    views::{build_track_views, get_album_view, liked_set, playlist_set, view_error, AlbumView, TrackView},
 };
+use crate::assets::{
+    metadata_root_path, resolve_artist_banner_source, resolve_artist_cover_source, resolve_artist_logo_source, resolve_cover_source, CoverCacheKey,
+};
+use crate::http::{json_error, json_error_response};
+use crate::library_search::{search_library, SearchResult};
+use crate::shuffle::{build_shuffle_queue, ShuffleError, ShuffleMode};
+use crate::state::{AppState, ArtistCoverQuery, AuthContext, JsonResult, SearchQuery, ShuffleQuery};
 
 const DEFAULT_SEARCH_LIMIT: usize = 40;
 const MAX_SEARCH_LIMIT: usize = 100;
@@ -41,23 +38,19 @@ pub async fn get_artist_cover(
     headers: HeaderMap,
     work: Option<Extension<std::sync::Arc<crate::resources::WorkPermit>>>,
 ) -> Response {
-    if query
-        .size
-        .is_some_and(|size| !crate::artwork_cache::ArtworkCache::valid_size(size))
-    {
+    if query.size.is_some_and(|size| !crate::artwork_cache::ArtworkCache::valid_size(size)) {
         return json_error_response(StatusCode::BAD_REQUEST, "size must be 128, 256 or 512");
     }
-    if query
-        .kind
-        .as_deref()
-        .is_some_and(|kind| !matches!(kind, "logo" | "banner" | "cover"))
-    {
+
+    if query.kind.as_deref().is_some_and(|kind| !matches!(kind, "logo" | "banner" | "cover")) {
         return json_error_response(StatusCode::BAD_REQUEST, "invalid artwork kind");
     }
+
     let library = match library_or_response(&state) {
         Ok(library) => library,
         Err(response) => return response,
     };
+
     let metadata_root = metadata_root_path(&state);
     let kind = query.kind.clone();
     let source_artist_id = artist_id.clone();
@@ -67,12 +60,8 @@ pub async fn get_artist_cover(
         .spawn_blocking_named("api_library.rs", move || {
             let _work = work;
             match kind.as_deref() {
-                Some("logo") => {
-                    resolve_artist_logo_source(&library, &metadata_root, &source_artist_id)
-                }
-                Some("banner") => {
-                    resolve_artist_banner_source(&library, &metadata_root, &source_artist_id)
-                }
+                Some("logo") => resolve_artist_logo_source(&library, &metadata_root, &source_artist_id),
+                Some("banner") => resolve_artist_banner_source(&library, &metadata_root, &source_artist_id),
                 _ => resolve_artist_cover_source(&library, &metadata_root, &source_artist_id),
             }
         })
@@ -81,15 +70,11 @@ pub async fn get_artist_cover(
         Ok(result) => result,
         Err(err) => return json_error_response(StatusCode::INTERNAL_SERVER_ERROR, err.to_string()),
     };
+
     let source = match source {
         Ok(Some(source)) => source,
         Ok(None) => return json_error_response(StatusCode::NOT_FOUND, "cover not found"),
-        Err(err) => {
-            return json_error_response(
-                StatusCode::INTERNAL_SERVER_ERROR,
-                format!("library error: {}", err),
-            )
-        }
+        Err(err) => return json_error_response(StatusCode::INTERNAL_SERVER_ERROR, format!("library error: {}", err)),
     };
 
     crate::artwork_cache::artist_response(&state, &artist_id, &query, source, &headers).await
@@ -103,39 +88,27 @@ pub async fn search(
     let library = library_or_json_error(&state)?;
     let query = params.query.trim();
     if query.is_empty() {
-        return Err(json_error(
-            StatusCode::BAD_REQUEST,
-            "query is required".to_string(),
-        ));
+        return Err(json_error(StatusCode::BAD_REQUEST, "query is required".to_string()));
     }
-    if query.len() > 512 {
-        return Err(json_error(
-            StatusCode::BAD_REQUEST,
-            "query exceeds 512 bytes",
-        ));
-    }
-    let query = query.to_owned();
-    let limit = params
-        .limit
-        .unwrap_or(DEFAULT_SEARCH_LIMIT)
-        .clamp(1, MAX_SEARCH_LIMIT);
 
-    let results = state
+    if query.len() > 512 {
+        return Err(json_error(StatusCode::BAD_REQUEST, "query exceeds 512 bytes"));
+    }
+
+    let query = query.to_owned();
+    let limit = params.limit.unwrap_or(DEFAULT_SEARCH_LIMIT).clamp(1, MAX_SEARCH_LIMIT);
+
+    state
         .shutdown
         .clone()
         .spawn_blocking_named("api_library.rs", move || {
-            let _permit = permit.map(|Extension(permit)| permit);
-            crate::library_search::search_library(&library, &query, limit)
+            let _permit = permit;
+            search_library(&library, &query, limit)
         })
         .await
         .map_err(|err| json_error(StatusCode::INTERNAL_SERVER_ERROR, err.to_string()))?
-        .map_err(|err| {
-            json_error(
-                StatusCode::INTERNAL_SERVER_ERROR,
-                format!("library error: {err}"),
-            )
-        })?;
-    Ok(Json(results))
+        .map(Json)
+        .map_err(|err| json_error(StatusCode::INTERNAL_SERVER_ERROR, format!("library error: {err}")))
 }
 
 #[derive(Debug, Deserialize)]
@@ -174,27 +147,56 @@ pub struct TrackMatchResult {
 pub async fn match_tracks(
     State(state): State<AppState>,
     Extension(ctx): Extension<AuthContext>,
+    permit: Option<Extension<std::sync::Arc<crate::resources::WorkPermit>>>,
     Json(request): Json<TrackMatchRequest>,
 ) -> JsonResult<TrackMatchResponse> {
     if request.tracks.is_empty() {
-        return Ok(Json(TrackMatchResponse {
-            matches: Vec::new(),
-        }));
+        return Ok(Json(TrackMatchResponse { matches: Vec::new() }));
+    }
+    if request.tracks.len() > 32
+        || request.tracks.iter().any(|track| {
+            track.local_track_id.len() > 128
+                || track.title.len() > 256
+                || track.artist.len() > 256
+                || track.album.len() > 256
+                || track.server_track_id.as_ref().is_some_and(|id| id.len() > 128)
+        })
+    {
+        return Err(json_error(StatusCode::BAD_REQUEST, "track match request exceeds its limits"));
     }
 
     let library = library_or_json_error(&state)?;
+    let user_data = state.user_data.clone();
+    let user_id = ctx.user.id;
+    state
+        .shutdown
+        .clone()
+        .spawn_blocking_named("api_match_tracks", move || {
+            // The work gate remains held if the HTTP caller disconnects while this blocking task finishes.
+            let _permit = permit;
+            match_tracks_blocking(library, user_data, user_id, request)
+        })
+        .await
+        .map_err(|err| json_error(StatusCode::INTERNAL_SERVER_ERROR, err.to_string()))?
+        .map(Json)
+}
+
+fn match_tracks_blocking(
+    library: library::Library,
+    user_data: crate::user_data::UserDataStore,
+    user_id: String,
+    request: TrackMatchRequest,
+) -> Result<TrackMatchResponse, (StatusCode, Json<crate::state::ErrorResponse>)> {
     let (all_tracks, _) = library
         .list_tracks(None, usize::MAX, 0)
         .map_err(|err| json_error(StatusCode::INTERNAL_SERVER_ERROR, err.to_string()))?;
-    let candidates = build_match_candidates(&library, &all_tracks)
-        .map_err(|err| json_error(StatusCode::INTERNAL_SERVER_ERROR, err))?;
+    let candidates = build_match_candidates(&library, &all_tracks).map_err(|err| json_error(StatusCode::INTERNAL_SERVER_ERROR, err))?;
     let by_id = candidates
         .iter()
         .map(|candidate| (candidate.track.id.as_str(), candidate))
         .collect::<HashMap<_, _>>();
-    let like_states = state
-        .user_data
-        .list_like_states(&ctx.user.id)
+    let like_states = user_data
+        .list_like_states(&user_id)
         .map_err(|err| json_error(StatusCode::INTERNAL_SERVER_ERROR, format!("{:?}", err)))?
         .into_iter()
         .collect::<HashMap<_, _>>();
@@ -211,23 +213,17 @@ pub async fn match_tracks(
             .as_deref()
             .map(str::trim)
             .filter(|track_id| !track_id.is_empty())
-            .and_then(|track_id| {
-                by_id
-                    .get(track_id)
-                    .and_then(|candidate| exact_source_match(&descriptor, candidate))
-            })
+            .and_then(|track_id| by_id.get(track_id).and_then(|candidate| exact_source_match(&descriptor, candidate)))
             .or_else(|| best_metadata_match(&descriptor, &candidates));
 
         let Some(matched) = matched else {
             continue;
         };
+
         let like_state = like_states
             .get(&matched.track_id)
             .cloned()
-            .unwrap_or_else(|| crate::user_data::LikeState {
-                liked: false,
-                updated_at: 0,
-            });
+            .unwrap_or_else(|| crate::user_data::LikeState { liked: false, updated_at: 0 });
         matches.push(TrackMatchResult {
             local_track_id: local_track_id.to_string(),
             server_track_id: matched.track_id,
@@ -238,7 +234,7 @@ pub async fn match_tracks(
         });
     }
 
-    Ok(Json(TrackMatchResponse { matches }))
+    Ok(TrackMatchResponse { matches })
 }
 
 pub async fn shuffle_tracks(
@@ -253,31 +249,20 @@ pub async fn shuffle_tracks(
         .shuffle_sessions
         .acquire_work_permit()
         .await
-        .map_err(|_| {
-            json_error(
-                StatusCode::SERVICE_UNAVAILABLE,
-                "shuffle capacity reached; retry shortly",
-            )
-        })?;
+        .map_err(|_| json_error(StatusCode::SERVICE_UNAVAILABLE, "shuffle capacity reached; retry shortly"))?;
     state
         .shutdown
         .clone()
         .spawn_blocking(move || {
             let _permit = permit;
+
             if state.shutdown.is_cancelled() {
-                return Err(json_error(
-                    StatusCode::SERVICE_UNAVAILABLE,
-                    "server is shutting down",
-                ));
+                return Err(json_error(StatusCode::SERVICE_UNAVAILABLE, "server is shutting down"));
             }
+
             let mode = match ShuffleMode::parse(&params.mode) {
                 Some(mode) => mode,
-                None => {
-                    return Err(json_error(
-                        StatusCode::BAD_REQUEST,
-                        "invalid shuffle mode".to_string(),
-                    ))
-                }
+                None => return Err(json_error(StatusCode::BAD_REQUEST, "invalid shuffle mode".to_string())),
             };
 
             let custom_artist_ids = split_list_param(params.artist_ids.as_deref());
@@ -295,31 +280,20 @@ pub async fn shuffle_tracks(
             ) {
                 Ok(tracks) => tracks,
                 Err(ShuffleError::MissingArtistId) => {
-                    return Err(json_error(
-                        StatusCode::BAD_REQUEST,
-                        "artist_id required for shuffle=artist".to_string(),
-                    ))
+                    return Err(json_error(StatusCode::BAD_REQUEST, "artist_id required for shuffle=artist".to_string()))
                 }
                 Err(ShuffleError::MissingAlbumId) => {
-                    return Err(json_error(
-                        StatusCode::BAD_REQUEST,
-                        "album_id required for shuffle=album".to_string(),
-                    ))
+                    return Err(json_error(StatusCode::BAD_REQUEST, "album_id required for shuffle=album".to_string()))
                 }
-                Err(ShuffleError::Library(err)) => {
-                    return Err(json_error(
-                        StatusCode::INTERNAL_SERVER_ERROR,
-                        format!("library error: {}", err),
-                    ))
-                }
+                Err(ShuffleError::Library(err)) => return Err(json_error(StatusCode::INTERNAL_SERVER_ERROR, format!("library error: {}", err))),
             };
             if tracks.is_empty() {
                 return Err(json_error(StatusCode::NOT_FOUND, "no tracks found"));
             }
 
             let playlist_set = playlist_set(&state, &ctx.user.id)?;
-            let items = build_track_views(&library, &tracks, &liked_set, &playlist_set)
-                .map_err(|err| json_error(StatusCode::INTERNAL_SERVER_ERROR, err))?;
+            let items = build_track_views(&library, &tracks, &liked_set, &playlist_set).map_err(view_error)?;
+
             Ok(Json(items))
         })
         .await
@@ -334,8 +308,7 @@ pub async fn metadata_events(
     Extension(ctx): Extension<AuthContext>,
     headers: HeaderMap,
 ) -> Result<Sse<impl futures_util::Stream<Item = Result<Event, Infallible>>>, Response> {
-    let token = crate::http::extract_token(&headers)
-        .ok_or_else(|| json_error_response(StatusCode::UNAUTHORIZED, "unauthorized"))?;
+    let token = crate::http::extract_token(&headers).ok_or_else(|| json_error_response(StatusCode::UNAUTHORIZED, "unauthorized"))?;
     let receiver = state.metadata_events.subscribe();
     let access = state.auth.subscribe_access_changes(&ctx.user.id);
     let initial = Some(state.metadata_events.resync_event());
@@ -351,7 +324,9 @@ pub async fn metadata_events(
                         biased;
                         _ = state.shutdown.cancelled() => return None,
                         _ = access.changed() => {
-                            if !matches!(state.auth.user_from_token(&token), Ok(Some(user)) if user.id == user_id) { return None; }
+                            if !matches!(state.auth.user_from_token(&token), Ok(Some(user)) if user.id == user_id) {
+                                return None;
+                            }
                             continue;
                         },
                         notification = receiver.recv() => match notification {
@@ -375,23 +350,17 @@ pub async fn metadata_events(
                         }
                     }
                 };
-                if state.shutdown.is_cancelled()
-                    || !matches!(state.auth.user_from_token(&token), Ok(Some(user)) if user.id == user_id)
-                {
+
+                if state.shutdown.is_cancelled() || !matches!(state.auth.user_from_token(&token), Ok(Some(user)) if user.id == user_id) {
                     return None;
                 }
-                let sse = Event::default()
-                    .event("metadata")
-                    .id(event.revision.to_string())
-                    .json_data(event)
-                    .ok()?;
-                return Some((
-                    Ok(sse),
-                    (receiver, None, state, access, timer, token, user_id),
-                ));
+
+                let sse = Event::default().event("metadata").id(event.revision.to_string()).json_data(event).ok()?;
+                return Some((Ok(sse), (receiver, None, state, access, timer, token, user_id)));
             }
         },
     );
+
     Ok(Sse::new(stream).keep_alive(KeepAlive::default()))
 }
 
@@ -409,31 +378,16 @@ struct CandidateMatch {
     kind: &'static str,
 }
 
-fn build_match_candidates(
-    library: &library::Library,
-    tracks: &[Track],
-) -> Result<Vec<TrackMatchCandidate>, String> {
-    let artist_ids = tracks
-        .iter()
-        .map(|track| track.artist_id.clone())
-        .collect::<HashSet<_>>();
-    let album_ids = tracks
-        .iter()
-        .map(|track| track.album_id.clone())
-        .collect::<HashSet<_>>();
-    let artist_names = library
-        .artist_name_map(&artist_ids)
-        .map_err(|err| err.to_string())?;
-    let album_titles = library
-        .album_title_map(&album_ids)
-        .map_err(|err| err.to_string())?;
+fn build_match_candidates(library: &library::Library, tracks: &[Track]) -> Result<Vec<TrackMatchCandidate>, String> {
+    let artist_ids = tracks.iter().map(|track| track.artist_id.clone()).collect::<HashSet<_>>();
+    let album_ids = tracks.iter().map(|track| track.album_id.clone()).collect::<HashSet<_>>();
+    let artist_names = library.artist_name_map(&artist_ids).map_err(|err| err.to_string())?;
+    let album_titles = library.album_title_map(&album_ids).map_err(|err| err.to_string())?;
 
     Ok(tracks
         .iter()
         .map(|track| {
-            let credits = library
-                .track_credits(&track.id)
-                .map_err(|err| err.to_string())?;
+            let credits = library.track_credits(&track.id).map_err(|err| err.to_string())?;
             let artist = if credits.display_name.trim().is_empty() {
                 artist_names
                     .get(&track.artist_id)
@@ -442,10 +396,8 @@ fn build_match_candidates(
             } else {
                 credits.display_name
             };
-            let album = album_titles
-                .get(&track.album_id)
-                .cloned()
-                .unwrap_or_else(|| "Unknown Album".to_string());
+            let album = album_titles.get(&track.album_id).cloned().unwrap_or_else(|| "Unknown Album".to_string());
+
             Ok(TrackMatchCandidate {
                 track: track.clone(),
                 title_norm: normalize_match_text(&track.title),
@@ -456,13 +408,11 @@ fn build_match_candidates(
         .collect::<Result<Vec<_>, String>>()?)
 }
 
-fn best_metadata_match(
-    descriptor: &TrackMatchDescriptor,
-    candidates: &[TrackMatchCandidate],
-) -> Option<CandidateMatch> {
+fn best_metadata_match(descriptor: &TrackMatchDescriptor, candidates: &[TrackMatchCandidate]) -> Option<CandidateMatch> {
     let title_norm = normalize_match_text(&descriptor.title);
     let artist_norm = normalize_match_text(&descriptor.artist);
     let album_norm = normalize_match_text(&descriptor.album);
+
     if descriptor.duration_ms == 0
         || title_norm.is_empty()
         || artist_norm.is_empty()
@@ -478,30 +428,23 @@ fn best_metadata_match(
         let duration_delta = duration_delta_ms(descriptor.duration_ms, candidate.track.duration_ms);
         if candidate.track.duration_ms == 0
             || duration_delta > 3000
-            || !recording_editions_compatible(
-                &title_norm,
-                &album_norm,
-                &candidate.title_norm,
-                &candidate.album_norm,
-            )
+            || !recording_editions_compatible(&title_norm, &album_norm, &candidate.title_norm, &candidate.album_norm)
             || !known_numbers_compatible(descriptor.track_no, candidate.track.track_no)
             || !known_numbers_compatible(descriptor.disc_no, candidate.track.disc_no)
         {
             continue;
         }
+
         let title_score = normalized_ratio(&title_norm, &candidate.title_norm);
         let artist_score = normalized_ratio(&artist_norm, &candidate.artist_norm);
         if title_score < 0.86 || artist_score < 0.82 {
             continue;
         }
+
         let album_score = normalized_ratio(&album_norm, &candidate.album_norm);
         let duration_score = 1.0 - (duration_delta as f64 / 3000.0);
         let number_score = track_number_score(descriptor, &candidate.track);
-        let score = title_score * 0.45
-            + artist_score * 0.30
-            + duration_score * 0.15
-            + album_score * 0.07
-            + number_score * 0.03;
+        let score = title_score * 0.45 + artist_score * 0.30 + duration_score * 0.15 + album_score * 0.07 + number_score * 0.03;
 
         if best.as_ref().map_or(true, |current| score > current.score) {
             if let Some(current) = best.replace(CandidateMatch {
@@ -524,10 +467,7 @@ fn best_metadata_match(
     }
 }
 
-fn exact_source_match(
-    descriptor: &TrackMatchDescriptor,
-    candidate: &TrackMatchCandidate,
-) -> Option<CandidateMatch> {
+fn exact_source_match(descriptor: &TrackMatchDescriptor, candidate: &TrackMatchCandidate) -> Option<CandidateMatch> {
     // IDs are relative-path hashes. A foreign library can contain the same ID,
     // so even an exact-ID hint must identify compatible recording metadata.
     let mut matched = best_metadata_match(descriptor, std::slice::from_ref(candidate))?;
@@ -543,12 +483,7 @@ fn known_numbers_compatible(left: Option<u16>, right: Option<u16>) -> bool {
     }
 }
 
-fn recording_editions_compatible(
-    left_title: &str,
-    left_album: &str,
-    right_title: &str,
-    right_album: &str,
-) -> bool {
+fn recording_editions_compatible(left_title: &str, left_album: &str, right_title: &str, right_album: &str) -> bool {
     fn editions<'a>(title: &'a str, album: &'a str) -> HashSet<&'a str> {
         title
             .split_whitespace()
@@ -556,17 +491,7 @@ fn recording_editions_compatible(
             .filter(|word| {
                 matches!(
                     *word,
-                    "acoustic"
-                        | "demo"
-                        | "edit"
-                        | "instrumental"
-                        | "karaoke"
-                        | "live"
-                        | "mono"
-                        | "remaster"
-                        | "remastered"
-                        | "remix"
-                        | "stereo"
+                    "acoustic" | "demo" | "edit" | "instrumental" | "karaoke" | "live" | "mono" | "remaster" | "remastered" | "remix" | "stereo"
                 )
             })
             .collect()
@@ -597,9 +522,11 @@ fn normalized_ratio(left: &str, right: &str) -> f64 {
     if left.is_empty() && right.is_empty() {
         return 1.0;
     }
+
     if left.is_empty() || right.is_empty() {
         return 0.0;
     }
+
     normalized_levenshtein(left, right)
 }
 
@@ -610,6 +537,7 @@ fn normalize_match_text(value: &str) -> String {
         if is_combining_mark(ch) {
             continue;
         }
+
         let ch = normalize_match_dash(ch);
         if ch.is_alphanumeric() {
             out.push(ch);
@@ -619,6 +547,7 @@ fn normalize_match_text(value: &str) -> String {
             last_space = true;
         }
     }
+
     out.trim().to_string()
 }
 
@@ -639,55 +568,32 @@ fn split_list_param(value: Option<&str>) -> Vec<String> {
         .collect()
 }
 
-pub async fn get_album(
-    State(state): State<AppState>,
-    AxumPath(album_id): AxumPath<String>,
-) -> JsonResult<AlbumView> {
+pub async fn get_album(State(state): State<AppState>, AxumPath(album_id): AxumPath<String>) -> JsonResult<AlbumView> {
     let library = library_or_json_error(&state)?;
-    match library.get_album(&album_id) {
-        Ok(Some(album)) => build_album_view(&library, album)
-            .map(Json)
-            .map_err(|err| json_error(StatusCode::INTERNAL_SERVER_ERROR, err)),
-        Ok(None) => Err(json_error(StatusCode::NOT_FOUND, "album not found")),
-        Err(err) => Err(json_error(
-            StatusCode::INTERNAL_SERVER_ERROR,
-            format!("library error: {}", err),
-        )),
-    }
+    get_album_view(&library, &album_id).map(Json).map_err(view_error)
 }
 
-pub async fn get_album_cover(
-    State(state): State<AppState>,
-    AxumPath(album_id): AxumPath<String>,
-    headers: HeaderMap,
-) -> Response {
+pub async fn get_album_cover(State(state): State<AppState>, AxumPath(album_id): AxumPath<String>, headers: HeaderMap) -> Response {
     let library = match library_or_response(&state) {
         Ok(library) => library,
         Err(response) => return response,
     };
+
     let album = match library.get_album(&album_id) {
         Ok(Some(album)) => album,
         Ok(None) => return json_error_response(StatusCode::NOT_FOUND, "album not found"),
-        Err(err) => {
-            return json_error_response(
-                StatusCode::INTERNAL_SERVER_ERROR,
-                format!("library error: {}", err),
-            )
-        }
+        Err(err) => return json_error_response(StatusCode::INTERNAL_SERVER_ERROR, format!("library error: {}", err)),
     };
+
     let cover_ref = match album.cover_ref {
         Some(cover) => cover,
         None => return json_error_response(StatusCode::NOT_FOUND, "cover not found"),
     };
+
     let source = match resolve_cover_source(&library, &cover_ref) {
         Ok(Some(source)) => source,
         Ok(None) => return json_error_response(StatusCode::NOT_FOUND, "cover not found"),
-        Err(err) => {
-            return json_error_response(
-                StatusCode::INTERNAL_SERVER_ERROR,
-                format!("library error: {}", err),
-            )
-        }
+        Err(err) => return json_error_response(StatusCode::INTERNAL_SERVER_ERROR, format!("library error: {}", err)),
     };
 
     let key = CoverCacheKey::Album(album_id.clone());
@@ -696,9 +602,10 @@ pub async fn get_album_cover(
 
 #[cfg(test)]
 mod tests {
-    use super::*;
     use common::Codec;
     use library::search::LibrarySearchQuery;
+
+    use super::*;
 
     fn descriptor() -> TrackMatchDescriptor {
         TrackMatchDescriptor {
@@ -713,13 +620,7 @@ mod tests {
         }
     }
 
-    fn candidate(
-        id: &str,
-        title: &str,
-        artist: &str,
-        album: &str,
-        duration_ms: u32,
-    ) -> TrackMatchCandidate {
+    fn candidate(id: &str, title: &str, artist: &str, album: &str, duration_ms: u32) -> TrackMatchCandidate {
         TrackMatchCandidate {
             track: Track {
                 id: id.to_string(),
@@ -747,13 +648,7 @@ mod tests {
     fn metadata_match_accepts_strict_fuzzy_accents() {
         let matched = best_metadata_match(
             &descriptor(),
-            &[candidate(
-                "server-1",
-                "Break My Soul",
-                "Beyoncé",
-                "Renaissance",
-                278_000,
-            )],
+            &[candidate("server-1", "Break My Soul", "Beyoncé", "Renaissance", 278_000)],
         )
         .expect("strict fuzzy metadata should match");
 
@@ -772,13 +667,7 @@ mod tests {
     fn metadata_match_rejects_duration_mismatch() {
         let matched = best_metadata_match(
             &descriptor(),
-            &[candidate(
-                "server-1",
-                "Break My Soul",
-                "Beyoncé",
-                "Renaissance",
-                285_000,
-            )],
+            &[candidate("server-1", "Break My Soul", "Beyoncé", "Renaissance", 285_000)],
         );
 
         assert!(matched.is_none());
@@ -789,20 +678,8 @@ mod tests {
         let matched = best_metadata_match(
             &descriptor(),
             &[
-                candidate(
-                    "server-1",
-                    "Break My Soul",
-                    "Beyoncé",
-                    "Renaissance",
-                    278_000,
-                ),
-                candidate(
-                    "server-2",
-                    "Break My Soul",
-                    "Beyoncé",
-                    "Renaissance",
-                    278_000,
-                ),
+                candidate("server-1", "Break My Soul", "Beyoncé", "Renaissance", 278_000),
+                candidate("server-2", "Break My Soul", "Beyoncé", "Renaissance", 278_000),
             ],
         );
 
@@ -826,13 +703,7 @@ mod tests {
     #[test]
     fn exact_source_hint_accepts_compatible_metadata() {
         let descriptor = descriptor();
-        let equivalent = candidate(
-            "same-path-hash",
-            "Break My Soul",
-            "Beyoncé",
-            "Renaissance",
-            descriptor.duration_ms,
-        );
+        let equivalent = candidate("same-path-hash", "Break My Soul", "Beyoncé", "Renaissance", descriptor.duration_ms);
         let matched = exact_source_match(&descriptor, &equivalent).unwrap();
 
         assert_eq!(matched.track_id, "same-path-hash");
@@ -843,13 +714,7 @@ mod tests {
     fn metadata_match_preserves_recording_editions() {
         let mut descriptor = descriptor();
         descriptor.title = "Break My Soul (Live)".to_string();
-        let studio = candidate(
-            "studio",
-            "Break My Soul",
-            "Beyoncé",
-            "Renaissance",
-            descriptor.duration_ms,
-        );
+        let studio = candidate("studio", "Break My Soul", "Beyoncé", "Renaissance", descriptor.duration_ms);
 
         assert!(best_metadata_match(&descriptor, &[studio]).is_none());
     }
@@ -857,13 +722,7 @@ mod tests {
     #[test]
     fn matching_does_not_choose_between_equivalent_quality_variants() {
         let descriptor = descriptor();
-        let mp3 = candidate(
-            "mp3-source",
-            "Break My Soul",
-            "Beyoncé",
-            "Renaissance",
-            descriptor.duration_ms,
-        );
+        let mp3 = candidate("mp3-source", "Break My Soul", "Beyoncé", "Renaissance", descriptor.duration_ms);
         let mut flac = mp3.clone();
         flac.track.id = "flac-source".to_string();
         flac.track.codec = Codec::Flac;

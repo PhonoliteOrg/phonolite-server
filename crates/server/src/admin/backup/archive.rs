@@ -1,5 +1,6 @@
 //! Disk-backed archives: a bounded JSON manifest followed by raw image blobs,
 //! all gzip-compressed. Image memory is bounded by one image, not library size.
+
 use std::collections::BTreeMap;
 use std::fs::{File, OpenOptions};
 use std::io::{self, BufRead, BufReader, Read, Seek, SeekFrom, Write};
@@ -24,6 +25,7 @@ pub(super) struct Limits {
 impl Limits {
     pub fn from_config(config: &crate::config::ServerConfig) -> Result<Self, String> {
         crate::config::validate_backup_limits(config).map_err(str::to_owned)?;
+
         Ok(Self {
             archive: config.metadata_backup_max_archive_mib * 1024 * 1024,
             expanded: config.metadata_backup_max_expanded_mib * 1024 * 1024,
@@ -36,10 +38,9 @@ pub(super) struct Scratch(PathBuf);
 
 impl Scratch {
     pub fn new() -> Result<Self, String> {
-        let path =
-            std::env::temp_dir().join(format!("phonolite-metadata-{}", uuid::Uuid::new_v4()));
-        std::fs::create_dir(&path)
-            .map_err(|err| format!("Cannot create backup temporary folder: {err}"))?;
+        let path = std::env::temp_dir().join(format!("phonolite-metadata-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir(&path).map_err(|err| format!("Cannot create backup temporary folder: {err}"))?;
+
         Ok(Self(path))
     }
 
@@ -58,6 +59,7 @@ impl Scratch {
             }
             Err(err) => return Err(err.to_string()),
         }
+
         Ok(path)
     }
 }
@@ -86,6 +88,7 @@ impl Import {
             let bytes = read_image(path)?;
             super::write_assets(root, &BTreeMap::from([(reference.clone(), bytes)]))?;
         }
+
         Ok(())
     }
 }
@@ -110,12 +113,12 @@ struct LimitedWriter<W> {
 impl<W: Write> Write for LimitedWriter<W> {
     fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
         if bytes.len() as u64 > self.remaining {
-            return Err(io::Error::other(
-                "Backup exceeds its configured size limit.",
-            ));
+            return Err(io::Error::other("Backup exceeds its configured size limit."));
         }
+
         let count = self.inner.write(bytes)?;
         self.remaining -= count as u64;
+
         Ok(count)
     }
 
@@ -130,17 +133,15 @@ fn read_image(path: &Path) -> Result<Vec<u8>, String> {
         .take(MAX_IMAGE as u64 + 1)
         .read_to_end(&mut bytes)
         .map_err(|err| err.to_string())?;
+
     if bytes.len() > MAX_IMAGE {
         return Err("An artwork file exceeds the 16 MiB backup limit.".into());
     }
+
     Ok(bytes)
 }
 
-pub(super) fn export(
-    catalogs: Vec<CatalogBackup>,
-    root: &Path,
-    limits: Limits,
-) -> Result<Export, String> {
+pub(super) fn export(catalogs: Vec<CatalogBackup>, root: &Path, limits: Limits) -> Result<Export, String> {
     let mut assets = BTreeMap::new();
     let mut sources = BTreeMap::new();
     let mut blobs = BTreeMap::new();
@@ -148,34 +149,36 @@ pub(super) fn export(
     let mut artwork_bytes = 0u64;
     for reference in asset_refs(&catalogs) {
         super::ensure_archive_running()?;
+
         if image_extension(&reference).is_none() {
             return Err("Invalid stored artwork reference.".into());
         }
+
         let path = match root.join(&reference).canonicalize() {
             Ok(path) => path,
             Err(err) if err.kind() == io::ErrorKind::NotFound => continue,
             Err(err) => return Err(format!("Cannot read artwork: {err}")),
         };
-        if !canonical_root
-            .as_ref()
-            .is_some_and(|root| path.starts_with(root))
-        {
+        if !canonical_root.as_ref().is_some_and(|root| path.starts_with(root)) {
             return Err("Artwork points outside the metadata folder.".into());
         }
+
         let bytes = read_image(&path)?;
         let hash = blake3::hash(&bytes).to_hex().to_string();
         if !blobs.contains_key(&hash) {
-            artwork_bytes = artwork_bytes
-                .checked_add(bytes.len() as u64)
-                .ok_or("Backup size overflow.")?;
+            artwork_bytes = artwork_bytes.checked_add(bytes.len() as u64).ok_or("Backup size overflow.")?;
+
             if artwork_bytes > limits.expanded {
                 return Err("Artwork exceeds the configured expanded backup limit.".into());
             }
+
             blobs.insert(hash.clone(), bytes.len() as u64);
             sources.insert(hash.clone(), path);
         }
+
         assets.insert(reference, hash);
     }
+
     let manifest = serde_json::to_vec(&Manifest {
         format_version: 2,
         created_at: std::time::SystemTime::now()
@@ -191,12 +194,14 @@ pub(super) fn export(
     if manifest.len() as u64 > limits.manifest {
         return Err("Backup catalog exceeds the configured manifest size limit.".into());
     }
+
     if artwork_bytes
         .checked_add(manifest.len() as u64 + 8)
         .is_none_or(|size| size > limits.expanded)
     {
         return Err("Backup exceeds the configured expanded size limit.".into());
     }
+
     let scratch = Scratch::new()?;
     let mut file = OpenOptions::new()
         .read(true)
@@ -209,10 +214,7 @@ pub(super) fn export(
         .map_err(|err| err.to_string())?;
     let sink = LimitedWriter {
         inner: file,
-        remaining: limits
-            .archive
-            .checked_sub(HEADER_SIZE)
-            .ok_or("Archive limit is too small.")?,
+        remaining: limits.archive.checked_sub(HEADER_SIZE).ok_or("Archive limit is too small.")?,
     };
     let mut writer = GzEncoder::new(sink, Compression::fast());
     writer
@@ -227,8 +229,10 @@ pub(super) fn export(
         if blake3::hash(&bytes).to_hex().as_str() != hash {
             return Err("Artwork changed while creating the backup; retry the download.".into());
         }
+
         writer.write_all(&bytes).map_err(|err| err.to_string())?;
     }
+
     let mut file = writer.finish().map_err(|err| err.to_string())?.inner;
     file.flush().map_err(|err| err.to_string())?;
     let digest = payload_hash(&mut file, limits.archive)?;
@@ -236,6 +240,7 @@ pub(super) fn export(
         .and_then(|_| file.write_all(digest.as_bytes()))
         .and_then(|_| file.seek(SeekFrom::Start(0)))
         .map_err(|err| err.to_string())?;
+
     Ok(Export { file, scratch })
 }
 
@@ -243,8 +248,8 @@ fn payload_hash(file: &mut File, max_archive: u64) -> Result<blake3::Hash, Strin
     if file.metadata().map_err(|err| err.to_string())?.len() > max_archive {
         return Err("Backup exceeds the configured archive size limit.".into());
     }
-    file.seek(SeekFrom::Start(HEADER_SIZE))
-        .map_err(|err| err.to_string())?;
+
+    file.seek(SeekFrom::Start(HEADER_SIZE)).map_err(|err| err.to_string())?;
     let mut hasher = blake3::Hasher::new();
     let mut buffer = [0; 64 * 1024];
     loop {
@@ -253,8 +258,10 @@ fn payload_hash(file: &mut File, max_archive: u64) -> Result<blake3::Hash, Strin
         if count == 0 {
             break;
         }
+
         hasher.update(&buffer[..count]);
     }
+
     Ok(hasher.finalize())
 }
 
@@ -262,126 +269,113 @@ pub(super) fn import(file: &mut File, scratch: &Scratch, limits: Limits) -> Resu
     if file.metadata().map_err(|err| err.to_string())?.len() > limits.archive {
         return Err("Backup exceeds the configured archive size limit.".into());
     }
-    file.seek(SeekFrom::Start(0))
-        .map_err(|err| err.to_string())?;
+
+    file.seek(SeekFrom::Start(0)).map_err(|err| err.to_string())?;
     let mut magic = vec![0; MAGIC.len()];
-    file.read_exact(&mut magic)
-        .map_err(|_| "Choose a supported Phonolite metadata backup.")?;
+    file.read_exact(&mut magic).map_err(|_| "Choose a supported Phonolite metadata backup.")?;
+
     if magic == super::MAGIC {
         // Existing v1 exports were bounded to 64/256 MiB. Keep those bounds
         // while reading their legacy all-in-one JSON/base64 representation.
         if file.metadata().map_err(|err| err.to_string())?.len() > super::MAX_COMPRESSED as u64 {
-            return Err(
-                "Legacy v1 backups cannot exceed 64 MiB; export a v2 backup for larger libraries."
-                    .into(),
-            );
+            return Err("Legacy v1 backups cannot exceed 64 MiB; export a v2 backup for larger libraries.".into());
         }
-        file.seek(SeekFrom::Start(0))
-            .map_err(|err| err.to_string())?;
+
+        file.seek(SeekFrom::Start(0)).map_err(|err| err.to_string())?;
         let mut bytes = Vec::new();
-        super::ArchiveReader(&mut *file)
-            .read_to_end(&mut bytes)
-            .map_err(|err| err.to_string())?;
-        let mut legacy = super::decode_with_limit(
-            &bytes,
-            limits.expanded.min(super::MAX_EXPANDED as u64) as usize,
-        )?;
+        super::ArchiveReader(&mut *file).read_to_end(&mut bytes).map_err(|err| err.to_string())?;
+        let mut legacy = super::decode_with_limit(&bytes, limits.expanded.min(super::MAX_EXPANDED as u64) as usize)?;
         let images = super::prepare_assets(&mut legacy)?;
         let mut staged = BTreeMap::new();
         for (reference, bytes) in images {
             super::ensure_archive_running()?;
             staged.insert(reference, scratch.stage(&bytes)?);
         }
+
         return Ok(Import {
             catalogs: legacy.catalogs,
             images: staged,
         });
     }
+
     if magic != MAGIC {
         return Err("Choose a supported Phonolite metadata backup.".into());
     }
+
     let mut expected = [0; 32];
-    file.read_exact(&mut expected)
-        .map_err(|_| "Truncated backup header.")?;
+    file.read_exact(&mut expected).map_err(|_| "Truncated backup header.")?;
+
     if payload_hash(file, limits.archive)?.as_bytes() != &expected {
         return Err("Backup integrity check failed; the file is damaged.".into());
     }
-    file.seek(SeekFrom::Start(HEADER_SIZE))
-        .map_err(|err| err.to_string())?;
+
+    file.seek(SeekFrom::Start(HEADER_SIZE)).map_err(|err| err.to_string())?;
     let mut decoder = GzDecoder::new(BufReader::new(super::ArchiveReader(file)));
     let mut length = [0; 8];
-    decoder
-        .read_exact(&mut length)
-        .map_err(|_| "Invalid compressed backup manifest.")?;
+    decoder.read_exact(&mut length).map_err(|_| "Invalid compressed backup manifest.")?;
     let length = u64::from_le_bytes(length);
-    if length > limits.manifest
-        || length
-            .checked_add(8)
-            .is_none_or(|size| size > limits.expanded)
-    {
+    if length > limits.manifest || length.checked_add(8).is_none_or(|size| size > limits.expanded) {
         return Err("Backup manifest exceeds its size limit.".into());
     }
+
     let mut bytes = vec![0; length as usize];
-    decoder
-        .read_exact(&mut bytes)
-        .map_err(|_| "Truncated backup manifest.")?;
-    let mut manifest: Manifest =
-        serde_json::from_slice(&bytes).map_err(|_| "Invalid backup manifest.")?;
+    decoder.read_exact(&mut bytes).map_err(|_| "Truncated backup manifest.")?;
+    let mut manifest: Manifest = serde_json::from_slice(&bytes).map_err(|_| "Invalid backup manifest.")?;
     drop(bytes);
+
     if manifest.format_version != 2 {
         return Err("Unsupported backup version; upgrade the server first.".into());
     }
+
     if manifest.catalogs.is_empty() {
         return Err("The backup has no metadata catalog.".into());
     }
+
     let mut expanded = length + 8;
     for (hash, &size) in &manifest.blobs {
         super::ensure_archive_running()?;
-        if hash.len() != 64
-            || !hash.bytes().all(|byte| byte.is_ascii_hexdigit())
-            || size > MAX_IMAGE as u64
-        {
+
+        if hash.len() != 64 || !hash.bytes().all(|byte| byte.is_ascii_hexdigit()) || size > MAX_IMAGE as u64 {
             return Err("Invalid artwork descriptor or artwork exceeds 16 MiB.".into());
         }
+
         expanded = expanded.checked_add(size).ok_or("Backup size overflow.")?;
+
         if expanded > limits.expanded {
             return Err("Backup exceeds the configured expanded size limit.".into());
         }
     }
+
     for (reference, hash) in &manifest.assets {
         super::ensure_archive_running()?;
+
         if image_extension(reference).is_none() || !manifest.blobs.contains_key(hash) {
             return Err("Invalid artwork reference in backup.".into());
         }
     }
+
     let mut staged = BTreeMap::new();
     for (hash, &size) in &manifest.blobs {
         super::ensure_archive_running()?;
         let mut bytes = vec![0; size as usize];
-        decoder
-            .read_exact(&mut bytes)
-            .map_err(|_| "Truncated backup artwork.")?;
+        decoder.read_exact(&mut bytes).map_err(|_| "Truncated backup artwork.")?;
+
         if blake3::hash(&bytes).to_hex().as_str() != hash {
             return Err("Artwork integrity check failed.".into());
         }
+
         staged.insert(hash.clone(), scratch.stage(&bytes)?);
     }
+
     let mut extra = [0];
-    if decoder
-        .read(&mut extra)
-        .map_err(|_| "Invalid compressed backup.")?
-        != 0
-    {
+    if decoder.read(&mut extra).map_err(|_| "Invalid compressed backup.")? != 0 {
         return Err("Unexpected data after the backup artwork.".into());
     }
-    if !decoder
-        .into_inner()
-        .fill_buf()
-        .map_err(|err| err.to_string())?
-        .is_empty()
-    {
+
+    if !decoder.into_inner().fill_buf().map_err(|err| err.to_string())?.is_empty() {
         return Err("Unexpected data after the backup.".into());
     }
+
     let mut mapping = BTreeMap::new();
     let mut images = BTreeMap::new();
     for (reference, hash) in manifest.assets {
@@ -391,19 +385,18 @@ pub(super) fn import(file: &mut File, scratch: &Scratch, limits: Limits) -> Resu
         images.insert(target.clone(), staged[&hash].clone());
         mapping.insert(reference, target);
     }
+
     for catalog in &mut manifest.catalogs {
         super::ensure_archive_running()?;
         for artist in &mut catalog.artists {
             super::ensure_archive_running()?;
             for reference in [&mut artist.logo_ref, &mut artist.banner_ref] {
                 super::ensure_archive_running()?;
-                *reference = reference
-                    .as_ref()
-                    .and_then(|value| mapping.get(value))
-                    .cloned();
+                *reference = reference.as_ref().and_then(|value| mapping.get(value)).cloned();
             }
         }
     }
+
     Ok(Import {
         catalogs: manifest.catalogs,
         images,
@@ -444,17 +437,11 @@ mod tests {
         let imported = import(&mut export.file, &scratch, limits()).unwrap();
         assert_eq!(imported.catalogs[0].artists.len(), 10_000);
         assert_eq!(imported.images.len(), 1);
-        assert_eq!(
-            imported.catalogs[0].artists[0].logo_ref,
-            imported.catalogs[0].artists[0].banner_ref
-        );
+        assert_eq!(imported.catalogs[0].artists[0].logo_ref, imported.catalogs[0].artists[0].banner_ref);
         let destination = Scratch::new().unwrap();
         imported.write_assets(&destination.0).unwrap();
         let reference = imported.catalogs[0].artists[0].logo_ref.as_ref().unwrap();
-        assert_eq!(
-            std::fs::read(destination.path(reference)).unwrap(),
-            b"shared image"
-        );
+        assert_eq!(std::fs::read(destination.path(reference)).unwrap(), b"shared image");
     }
 
     #[test]
@@ -472,6 +459,7 @@ mod tests {
             std::fs::write(source.path(&filename), bytes).unwrap();
             catalog.artists.push(artist(i as usize, &filename));
         }
+
         let mut export = export(vec![catalog], &source.0, limits()).unwrap();
         assert!(export.file.metadata().unwrap().len() > 64 * 1024 * 1024);
         let scratch = Scratch::new().unwrap();
@@ -482,16 +470,10 @@ mod tests {
         }
     }
 
-    fn encoded_fixture(
-        scratch: &Scratch,
-        manifest: &Manifest,
-        image_bytes: &[u8],
-        declared_length: Option<u64>,
-    ) -> File {
+    fn encoded_fixture(scratch: &Scratch, manifest: &Manifest, image_bytes: &[u8], declared_length: Option<u64>) -> File {
         let json = serde_json::to_vec(manifest).unwrap();
         let mut gzip = GzEncoder::new(Vec::new(), Compression::fast());
-        gzip.write_all(&declared_length.unwrap_or(json.len() as u64).to_le_bytes())
-            .unwrap();
+        gzip.write_all(&declared_length.unwrap_or(json.len() as u64).to_le_bytes()).unwrap();
         gzip.write_all(&json).unwrap();
         gzip.write_all(image_bytes).unwrap();
         let payload = gzip.finish().unwrap();
@@ -522,25 +504,16 @@ mod tests {
     fn disk_import_checks_manifest_and_expansion_limits_before_allocating_artwork() {
         let scratch = Scratch::new().unwrap();
         let mut file = encoded_fixture(&scratch, &manifest(), &[], Some(limits().manifest + 1));
-        assert!(import(&mut file, &scratch, limits())
-            .err()
-            .unwrap()
-            .contains("manifest"));
+        assert!(import(&mut file, &scratch, limits()).err().unwrap().contains("manifest"));
         drop(file);
         let scratch = Scratch::new().unwrap();
         let mut file = encoded_fixture(&scratch, &manifest(), &[], None);
         let mut bounded = limits();
         bounded.expanded = 12;
-        assert!(import(&mut file, &scratch, bounded)
-            .err()
-            .unwrap()
-            .contains("manifest"));
+        assert!(import(&mut file, &scratch, bounded).err().unwrap().contains("manifest"));
         bounded = limits();
         bounded.archive = file.metadata().unwrap().len() - 1;
-        assert!(import(&mut file, &scratch, bounded)
-            .err()
-            .unwrap()
-            .contains("archive size"));
+        assert!(import(&mut file, &scratch, bounded).err().unwrap().contains("archive size"));
     }
 
     #[test]
@@ -549,22 +522,10 @@ mod tests {
             let scratch = Scratch::new().unwrap();
             let mut manifest = manifest();
             let hash = blake3::hash(b"image").to_hex().to_string();
-            manifest.assets.insert(
-                if scenario == 0 {
-                    "../escape.png".into()
-                } else {
-                    "image.png".into()
-                },
-                hash.clone(),
-            );
-            manifest.blobs.insert(
-                hash,
-                if scenario == 1 {
-                    MAX_IMAGE as u64 + 1
-                } else {
-                    5
-                },
-            );
+            manifest
+                .assets
+                .insert(if scenario == 0 { "../escape.png".into() } else { "image.png".into() }, hash.clone());
+            manifest.blobs.insert(hash, if scenario == 1 { MAX_IMAGE as u64 + 1 } else { 5 });
             let data = match scenario {
                 2 => b"wrong".as_slice(),
                 3 => b"short".as_slice().get(..2).unwrap(),
@@ -572,10 +533,7 @@ mod tests {
                 _ => b"image".as_slice(),
             };
             let mut file = encoded_fixture(&scratch, &manifest, data, None);
-            assert!(
-                import(&mut file, &scratch, limits()).is_err(),
-                "scenario {scenario}"
-            );
+            assert!(import(&mut file, &scratch, limits()).is_err(), "scenario {scenario}");
         }
     }
 
@@ -599,9 +557,6 @@ mod tests {
         let mut file = File::open(scratch.path("legacy.phonolite")).unwrap();
         let imported = import(&mut file, &scratch, limits()).unwrap();
         assert_eq!(imported.catalogs[0].artists.len(), 1);
-        assert_eq!(
-            std::fs::read(imported.images.values().next().unwrap()).unwrap(),
-            b"old artwork"
-        );
+        assert_eq!(std::fs::read(imported.images.values().next().unwrap()).unwrap(), b"old artwork");
     }
 }

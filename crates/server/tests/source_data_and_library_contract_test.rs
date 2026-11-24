@@ -41,7 +41,8 @@ fn library_persistence_declares_tables_codecs_and_search_entrypoints() {
         "crates/library/src/lib.rs",
         "crates/library/src/storage.rs",
         "crates/library/src/queries.rs",
-        "crates/library/src/indexing/catalog.rs",
+        "crates/library/src/indexing/catalog/builder.rs",
+        "crates/library/src/indexing/catalog/files.rs",
     ]);
 
     assert_contains_all(
@@ -75,8 +76,10 @@ fn library_scanning_sidecars_covers_and_rooted_relpaths_are_encoded() {
     let library_rs = read_repo_files(&[
         "crates/library/src/lib.rs",
         "crates/library/src/storage.rs",
-        "crates/library/src/indexing/catalog.rs",
-        "crates/library/src/tests.rs",
+        "crates/library/src/indexing/catalog/builder.rs",
+        "crates/library/src/indexing/catalog/files.rs",
+        "crates/library/src/indexing/catalog/identity.rs",
+        "crates/library/src/tests/catalog.rs",
     ]);
 
     assert_contains_all(

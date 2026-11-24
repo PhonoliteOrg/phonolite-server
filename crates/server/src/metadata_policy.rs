@@ -1,4 +1,5 @@
 //! Provider capabilities and persisted, source-specific retry eligibility.
+
 use std::time::Duration;
 
 use library::{Library, MetadataAttempt};
@@ -32,14 +33,7 @@ pub struct Lookup<'a> {
 }
 
 impl<'a> Lookup<'a> {
-    pub fn new(
-        library: &'a Library,
-        kind: &'a str,
-        id: &'a str,
-        fingerprint: &'a str,
-        interval: Duration,
-        replace: bool,
-    ) -> Self {
+    pub fn new(library: &'a Library, kind: &'a str, id: &'a str, fingerprint: &'a str, interval: Duration, replace: bool) -> Self {
         Self {
             library,
             kind,
@@ -59,12 +53,7 @@ impl<'a> Lookup<'a> {
             source.api_key.as_deref().unwrap_or_default(),
             source.user_agent.as_deref().unwrap_or_default()
         );
-        serde_json::to_string(&(
-            self.kind,
-            self.id,
-            blake3::hash(identity.as_bytes()).to_hex().to_string(),
-        ))
-        .unwrap()
+        serde_json::to_string(&(self.kind, self.id, blake3::hash(identity.as_bytes()).to_hex().to_string())).unwrap()
     }
 
     pub fn select(&self, config: &ExternalConfig, missing: MissingFields) -> ExternalConfig {
@@ -77,12 +66,10 @@ impl<'a> Lookup<'a> {
                     let (eligible, reason) = if !supported {
                         (false, "provider_does_not_support_missing_fields")
                     } else {
-                        match self.library.metadata_refresh_due_with_interval(
-                            &self.key(source),
-                            self.fingerprint,
-                            self.refresh(),
-                            self.interval,
-                        ) {
+                        match self
+                            .library
+                            .metadata_refresh_due_with_interval(&self.key(source), self.fingerprint, self.refresh(), self.interval)
+                        {
                             Ok(true) => (true, "eligible"),
                             Ok(false) => (false, "refresh_not_due"),
                             Err(err) => {
@@ -112,12 +99,7 @@ impl<'a> Lookup<'a> {
     pub fn claim(&self, source: &ExternalSource) -> Result<Option<MetadataAttempt>, String> {
         let result = self
             .library
-            .claim_metadata_refresh(
-                &self.key(source),
-                self.fingerprint,
-                self.interval,
-                self.refresh(),
-            )
+            .claim_metadata_refresh(&self.key(source), self.fingerprint, self.interval, self.refresh())
             .map_err(|err| err.to_string());
         tracing::debug!(target: "metadata_external",
             event = "metadata_lookup_reservation",
@@ -150,11 +132,13 @@ impl<'a> Lookup<'a> {
     /// Cancellation drops reservations and keeps unfinished work retryable.
     pub fn finish(&self) {
         let attempts = std::mem::take(&mut *self.attempts.lock());
+
         // Dropping these guards only queues optional cancellation receipts.
         // In particular, do not start a new database write during shutdown.
         if self.library.is_cancelled() {
             return;
         }
+
         for (attempt, outcome) in attempts {
             if let Err(err) = attempt.finish(outcome) {
                 tracing::warn!(target: "metadata_external", "Metadata retry receipt failed: {}", err);
@@ -212,29 +196,12 @@ mod tests {
             genres: true,
             ..MissingFields::default()
         };
-        let lookup = Lookup::new(
-            &library,
-            "artist",
-            "artist",
-            "original",
-            Duration::from_secs(3600),
-            false,
-        );
+        let lookup = Lookup::new(&library, "artist", "artist", "original", Duration::from_secs(3600), false);
         assert_eq!(lookup.select(&config, fields).sources.len(), 1);
-        lookup.received(
-            lookup.claim(&source).unwrap().unwrap(),
-            "no_usable_metadata",
-        );
+        lookup.received(lookup.claim(&source).unwrap().unwrap(), "no_usable_metadata");
         lookup.finish();
         assert!(lookup.select(&config, fields).sources.is_empty());
-        let changed = Lookup::new(
-            &library,
-            "artist",
-            "artist",
-            "changed",
-            Duration::from_secs(3600),
-            false,
-        );
+        let changed = Lookup::new(&library, "artist", "artist", "changed", Duration::from_secs(3600), false);
         assert_eq!(changed.select(&config, fields).sources.len(), 1);
         let mut changed_config = config;
         changed_config.sources[0].user_agent = Some("new-agent".into());

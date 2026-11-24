@@ -9,12 +9,7 @@ use crate::musicbrainz_rate_limit;
 
 const MAX_ATTEMPTS: usize = 6;
 
-pub(crate) async fn get_json<T: DeserializeOwned>(
-    client: &Client,
-    url: &str,
-    user_agent: &str,
-    timeout: Duration,
-) -> Result<T, String> {
+pub(crate) async fn get_json<T: DeserializeOwned>(client: &Client, url: &str, user_agent: &str, timeout: Duration) -> Result<T, String> {
     let mut last_error = String::from("request failed");
     let endpoint = endpoint_path(url);
 
@@ -26,12 +21,7 @@ pub(crate) async fn get_json<T: DeserializeOwned>(
             "Metadata provider request waiting for rate-limit slot");
         musicbrainz_rate_limit::wait_for_slot().await;
         let started = std::time::Instant::now();
-        let response = client
-            .get(url)
-            .timeout(timeout)
-            .header("User-Agent", user_agent)
-            .send()
-            .await;
+        let response = client.get(url).timeout(timeout).header("User-Agent", user_agent).send().await;
 
         let failure = match response {
             Ok(response) => {
@@ -118,6 +108,7 @@ pub(crate) async fn get_json<T: DeserializeOwned>(
             MAX_ATTEMPTS,
             failure.error
         );
+
         if diagnostic.delay.is_none() {
             return Err(last_error);
         }
@@ -145,11 +136,7 @@ struct RetryDiagnostic {
 fn retry_diagnostic(attempt: usize, can_retry: bool) -> RetryDiagnostic {
     let exhausted = can_retry && attempt + 1 >= MAX_ATTEMPTS;
     RetryDiagnostic {
-        delay: if can_retry && !exhausted {
-            Some(retry_delay(attempt))
-        } else {
-            None
-        },
+        delay: if can_retry && !exhausted { Some(retry_delay(attempt)) } else { None },
         exhausted,
     }
 }
@@ -163,12 +150,7 @@ fn endpoint_path(url: &str) -> String {
 fn decode_diagnostic_reason(error: &serde_json::Error) -> String {
     // A deserializer error can contain response values. Log only its category
     // and location; the returned error retains the existing body excerpt.
-    format!(
-        "JSON {:?} error at line {} column {}",
-        error.classify(),
-        error.line(),
-        error.column()
-    )
+    format!("JSON {:?} error at line {} column {}", error.classify(), error.line(), error.column())
 }
 
 fn format_musicbrainz_decode_error(err: serde_json::Error, body: &[u8]) -> String {
@@ -177,6 +159,7 @@ fn format_musicbrainz_decode_error(err: serde_json::Error, body: &[u8]) -> Strin
     if snippet.is_empty() {
         return format!("error decoding response body: {}", err);
     }
+
     let snippet = if snippet.len() > 240 {
         // Provider error pages can contain multibyte text. Keep the existing
         // byte limit without slicing through a UTF-8 character.
@@ -184,6 +167,7 @@ fn format_musicbrainz_decode_error(err: serde_json::Error, body: &[u8]) -> Strin
         while !snippet.is_char_boundary(end) {
             end -= 1;
         }
+
         format!("{}...", &snippet[..end])
     } else {
         snippet.to_string()
@@ -201,17 +185,15 @@ fn retry_delay(attempt: usize) -> Duration {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
     use serde_json::Value;
+
+    use super::*;
 
     #[test]
     fn musicbrainz_decode_error_trims_and_preserves_short_response_body() {
         let error = serde_json::from_str::<Value>("{").unwrap_err();
         let expected = format!("error decoding response body: {} | body=unavailable", error);
-        assert_eq!(
-            format_musicbrainz_decode_error(error, b" \n unavailable \t"),
-            expected
-        );
+        assert_eq!(format_musicbrainz_decode_error(error, b" \n unavailable \t"), expected);
     }
 
     #[test]
@@ -225,67 +207,40 @@ mod tests {
     fn musicbrainz_decode_error_limits_ascii_excerpt_to_240_bytes() {
         let error = serde_json::from_str::<Value>("{").unwrap_err();
         let body = "a".repeat(241);
-        let expected = format!(
-            "error decoding response body: {} | body={}...",
-            error,
-            "a".repeat(240)
-        );
-        assert_eq!(
-            format_musicbrainz_decode_error(error, body.as_bytes()),
-            expected
-        );
+        let expected = format!("error decoding response body: {} | body={}...", error, "a".repeat(240));
+        assert_eq!(format_musicbrainz_decode_error(error, body.as_bytes()), expected);
     }
 
     #[test]
     fn musicbrainz_decode_error_keeps_multibyte_characters_intact_at_excerpt_boundary() {
         let error = serde_json::from_str::<Value>("{").unwrap_err();
         let body = format!("{}é provider error", "a".repeat(239));
-        let expected = format!(
-            "error decoding response body: {} | body={}...",
-            error,
-            "a".repeat(239)
-        );
-        assert_eq!(
-            format_musicbrainz_decode_error(error, body.as_bytes()),
-            expected
-        );
+        let expected = format!("error decoding response body: {} | body={}...", error, "a".repeat(239));
+        assert_eq!(format_musicbrainz_decode_error(error, body.as_bytes()), expected);
     }
 
     #[test]
     fn musicbrainz_decode_error_handles_invalid_utf8_without_panicking() {
         let error = serde_json::from_str::<Value>("{").unwrap_err();
-        let expected = format!(
-            "error decoding response body: {} | body=bad � response",
-            error
-        );
-        assert_eq!(
-            format_musicbrainz_decode_error(error, b"bad \xff response"),
-            expected
-        );
+        let expected = format!("error decoding response body: {} | body=bad � response", error);
+        assert_eq!(format_musicbrainz_decode_error(error, b"bad \xff response"), expected);
     }
 
     #[test]
     fn retry_policy_retries_only_rate_limit_and_server_statuses() {
         for code in [429, 500, 502, 503, 504, 599] {
-            assert!(
-                retryable_status(StatusCode::from_u16(code).unwrap()),
-                "{code}"
-            );
+            assert!(retryable_status(StatusCode::from_u16(code).unwrap()), "{code}");
         }
+
         for code in [200, 301, 400, 401, 403, 404, 408, 422] {
-            assert!(
-                !retryable_status(StatusCode::from_u16(code).unwrap()),
-                "{code}"
-            );
+            assert!(!retryable_status(StatusCode::from_u16(code).unwrap()), "{code}");
         }
     }
 
     #[test]
     fn retry_policy_keeps_six_attempts_and_existing_linear_backoff() {
         assert_eq!(MAX_ATTEMPTS, 6);
-        let delays: Vec<u128> = (0..MAX_ATTEMPTS - 1)
-            .map(|attempt| retry_delay(attempt).as_millis())
-            .collect();
+        let delays: Vec<u128> = (0..MAX_ATTEMPTS - 1).map(|attempt| retry_delay(attempt).as_millis()).collect();
         assert_eq!(delays, vec![1000, 1500, 2000, 2500, 3000]);
     }
 
@@ -300,6 +255,7 @@ mod tests {
                 }
             );
         }
+
         assert_eq!(
             retry_diagnostic(MAX_ATTEMPTS - 1, true),
             RetryDiagnostic {
@@ -322,7 +278,8 @@ mod tests {
     fn endpoint_diagnostics_exclude_credentials_query_and_fragment() {
         assert_eq!(
             endpoint_path(
-                "https://private-user:private-password@musicbrainz.org/ws/2/release/?query=private-album&fmt=json#private-fragment"
+                "https://private-user:private-password@musicbrainz.org/ws/2/release/\
+                    ?query=private-album&fmt=json#private-fragment"
             ),
             "/ws/2/release/"
         );
@@ -337,7 +294,6 @@ mod tests {
         let diagnostic = decode_diagnostic_reason(&error);
         assert!(diagnostic.starts_with("JSON Data error at line 1 column "));
         assert!(!diagnostic.contains("private response value"));
-        assert!(format_musicbrainz_decode_error(error, body)
-            .contains("body=\"private response value\""));
+        assert!(format_musicbrainz_decode_error(error, body).contains("body=\"private response value\""));
     }
 }

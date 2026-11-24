@@ -1,6 +1,10 @@
 //! Socketless regressions for the production shutdown lifecycle.
 //! Test runtimes and worker threads are always drained or manually released.
 
+#[path = "../src/shutdown.rs"]
+#[allow(dead_code)]
+mod shutdown;
+
 use std::future::Future;
 use std::pin::Pin;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
@@ -9,10 +13,6 @@ use std::task::{Context, Poll};
 use std::time::{Duration, Instant};
 
 use tokio::sync::oneshot;
-
-#[path = "../src/shutdown.rs"]
-#[allow(dead_code)]
-mod shutdown;
 
 // The production cache uses these enums only as key labels. No encoding or
 // transcoding behavior is replaced in the lifecycle/cache regression.
@@ -23,6 +23,7 @@ mod transcode {
         Auto,
         Fixed,
     }
+
     #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
     pub enum TranscodeQuality {
         High,
@@ -48,10 +49,12 @@ async fn stop_rejects_disposable_work_without_starting_it() {
     let result = lifecycle
         .spawn_cancellable_blocking("late-decoder", move || {
             worker_called.store(true, Ordering::Release);
+
             Ok(42)
         })
         .await
         .unwrap();
+
     assert!(result.is_err());
     assert!(!called.load(Ordering::Acquire));
     assert!(lifecycle.pending_jobs().is_empty());
@@ -76,9 +79,7 @@ async fn timeout_diagnostics_keep_the_name_and_stage_until_work_really_finishes(
     drop(release);
     assert_eq!(worker.await.unwrap(), 42);
     assert!(!drained);
-    assert!(pending
-        .iter()
-        .any(|job| job.name == "catalogue-publication" && job.stage == "commit"));
+    assert!(pending.iter().any(|job| job.name == "catalogue-publication" && job.stage == "commit"));
     assert!(lifecycle.drain(TEST_DEADLINE).await);
     assert!(lifecycle.pending_jobs().is_empty());
 }
@@ -111,10 +112,12 @@ async fn cancellation_discards_a_completed_disposable_result() {
     let result = lifecycle
         .spawn_cancellable_blocking("late-result", move || {
             inside.cancel();
+
             Ok("discard me")
         })
         .await
         .unwrap();
+
     assert!(result.is_err());
     assert!(lifecycle.drain(TEST_DEADLINE).await);
 }
@@ -164,12 +167,11 @@ async fn cancel_wakes_every_current_waiter_and_late_waiters_without_lost_notific
             completed.fetch_add(1, Ordering::AcqRel);
         }));
     }
+
     for ready in started {
-        tokio::time::timeout(TEST_DEADLINE, ready)
-            .await
-            .unwrap()
-            .unwrap();
+        tokio::time::timeout(TEST_DEADLINE, ready).await.unwrap().unwrap();
     }
+
     assert!(!lifecycle.is_cancelled());
     assert!(!lifecycle.flag().load(Ordering::Acquire));
     lifecycle.cancel();
@@ -177,15 +179,11 @@ async fn cancel_wakes_every_current_waiter_and_late_waiters_without_lost_notific
     assert!(lifecycle.is_cancelled());
     assert!(lifecycle.flag().load(Ordering::Acquire));
     for waiter in waiters {
-        tokio::time::timeout(TEST_DEADLINE, waiter)
-            .await
-            .unwrap()
-            .unwrap();
+        tokio::time::timeout(TEST_DEADLINE, waiter).await.unwrap().unwrap();
     }
+
     assert_eq!(completed.load(Ordering::Acquire), 8);
-    tokio::time::timeout(TEST_DEADLINE, lifecycle.cancelled())
-        .await
-        .unwrap();
+    tokio::time::timeout(TEST_DEADLINE, lifecycle.cancelled()).await.unwrap();
     assert!(lifecycle.drain(TEST_DEADLINE).await);
 }
 
@@ -206,23 +204,13 @@ async fn cancelling_a_sleeping_async_job_drops_its_resource_and_releases_a_block
         reader_started_tx.send(()).unwrap();
         reader.recv().is_err()
     });
-    tokio::time::timeout(TEST_DEADLINE, async_started_rx)
-        .await
-        .unwrap()
-        .unwrap();
-    tokio::time::timeout(TEST_DEADLINE, reader_started_rx)
-        .await
-        .unwrap()
-        .unwrap();
+    tokio::time::timeout(TEST_DEADLINE, async_started_rx).await.unwrap().unwrap();
+    tokio::time::timeout(TEST_DEADLINE, reader_started_rx).await.unwrap().unwrap();
+
     assert!(lifecycle.drain(TEST_DEADLINE).await);
     assert!(lifecycle.is_cancelled());
-    assert!(tokio::time::timeout(TEST_DEADLINE, blocking_reader)
-        .await
-        .unwrap()
-        .unwrap());
-    let async_result = tokio::time::timeout(TEST_DEADLINE, async_job)
-        .await
-        .unwrap();
+    assert!(tokio::time::timeout(TEST_DEADLINE, blocking_reader).await.unwrap().unwrap());
+    let async_result = tokio::time::timeout(TEST_DEADLINE, async_job).await.unwrap();
     assert!(async_result.is_ok() || async_result.unwrap_err().is_cancelled());
 }
 
@@ -239,24 +227,16 @@ async fn cooperative_blocking_work_observes_the_shared_flag_and_is_included_in_d
         while !flag.load(Ordering::Acquire) {
             std::thread::sleep(Duration::from_millis(1));
         }
+
         finished_in_worker.store(true, Ordering::Release);
         42
     });
-    tokio::time::timeout(TEST_DEADLINE, started_rx)
-        .await
-        .unwrap()
-        .unwrap();
+    tokio::time::timeout(TEST_DEADLINE, started_rx).await.unwrap().unwrap();
     assert!(!finished.load(Ordering::Acquire));
     lifecycle.cancel();
     assert!(lifecycle.drain(TEST_DEADLINE).await);
     assert!(finished.load(Ordering::Acquire));
-    assert_eq!(
-        tokio::time::timeout(TEST_DEADLINE, worker)
-            .await
-            .unwrap()
-            .unwrap(),
-        42
-    );
+    assert_eq!(tokio::time::timeout(TEST_DEADLINE, worker).await.unwrap().unwrap(), 42);
     drop(release_if_test_panics);
 }
 
@@ -270,20 +250,15 @@ async fn stalled_blocking_work_causes_a_bounded_false_drain_and_can_finish_later
         // Dropping `release` also unblocks this worker if an assertion fails.
         let _ = blocked.recv();
     });
-    tokio::time::timeout(TEST_DEADLINE, started_rx)
-        .await
-        .unwrap()
-        .unwrap();
+    tokio::time::timeout(TEST_DEADLINE, started_rx).await.unwrap().unwrap();
     lifecycle.cancel();
     let before_drain = Instant::now();
     let drained = lifecycle.drain(Duration::from_millis(40)).await;
     let elapsed = before_drain.elapsed();
     // Release the worker before assertions so a failure never strands a thread.
     drop(release);
-    tokio::time::timeout(TEST_DEADLINE, worker)
-        .await
-        .unwrap()
-        .unwrap();
+    tokio::time::timeout(TEST_DEADLINE, worker).await.unwrap().unwrap();
+
     assert!(!drained);
     assert!(elapsed < TEST_DEADLINE, "bounded drain took {elapsed:?}");
     assert!(lifecycle.drain(TEST_DEADLINE).await);
@@ -309,10 +284,8 @@ async fn asynchronous_work_admitted_after_shutdown_is_dropped_without_being_poll
         polls: polls.clone(),
         dropped: dropped.clone(),
     });
-    tokio::time::timeout(TEST_DEADLINE, late_job)
-        .await
-        .unwrap()
-        .unwrap();
+    tokio::time::timeout(TEST_DEADLINE, late_job).await.unwrap().unwrap();
+
     assert_eq!(polls.load(Ordering::Acquire), 0);
     assert!(dropped.load(Ordering::Acquire));
     assert!(lifecycle.drain(TEST_DEADLINE).await);
@@ -327,14 +300,12 @@ async fn late_blocking_work_keeps_its_result_and_can_observe_shutdown_before_doi
         if flag.load(Ordering::Acquire) {
             return "cancelled-before-io";
         }
+
         panic!("late blocking work did not see cancellation");
     });
     assert!(lifecycle.drain(TEST_DEADLINE).await);
     assert_eq!(
-        tokio::time::timeout(TEST_DEADLINE, late_job)
-            .await
-            .unwrap()
-            .unwrap(),
+        tokio::time::timeout(TEST_DEADLINE, late_job).await.unwrap().unwrap(),
         "cancelled-before-io"
     );
 }
@@ -353,16 +324,10 @@ async fn late_blocking_cleanup_is_tracked_even_after_an_earlier_drain_closed_the
         let _ = cleanup_permission.recv();
         observed_cancel
     });
-    tokio::time::timeout(TEST_DEADLINE, started_rx)
-        .await
-        .unwrap()
-        .unwrap();
+    tokio::time::timeout(TEST_DEADLINE, started_rx).await.unwrap().unwrap();
     let drained_while_cleanup_waits = lifecycle.drain(Duration::from_millis(40)).await;
     drop(release_cleanup);
-    assert!(tokio::time::timeout(TEST_DEADLINE, cleanup)
-        .await
-        .unwrap()
-        .unwrap());
+    assert!(tokio::time::timeout(TEST_DEADLINE, cleanup).await.unwrap().unwrap());
     assert!(!drained_while_cleanup_waits);
     assert!(lifecycle.drain(TEST_DEADLINE).await);
 }
@@ -382,27 +347,16 @@ async fn drain_waits_for_graceful_jobs_to_finish_explicit_cancellation_cleanup()
         cleaned_up_in_job.store(true, Ordering::Release);
         "cleanup-finished"
     });
-    tokio::time::timeout(TEST_DEADLINE, started_rx)
-        .await
-        .unwrap()
-        .unwrap();
+    tokio::time::timeout(TEST_DEADLINE, started_rx).await.unwrap().unwrap();
     let drain_shutdown = lifecycle.clone();
     let drain = tokio::spawn(async move { drain_shutdown.drain(TEST_DEADLINE).await });
-    tokio::time::timeout(TEST_DEADLINE, lifecycle.cancelled())
-        .await
-        .unwrap();
+    tokio::time::timeout(TEST_DEADLINE, lifecycle.cancelled()).await.unwrap();
     assert!(!cleaned_up.load(Ordering::Acquire));
     release_cleanup.send(()).unwrap();
-    assert!(tokio::time::timeout(TEST_DEADLINE, drain)
-        .await
-        .unwrap()
-        .unwrap());
+    assert!(tokio::time::timeout(TEST_DEADLINE, drain).await.unwrap().unwrap());
     assert!(cleaned_up.load(Ordering::Acquire));
     assert_eq!(
-        tokio::time::timeout(TEST_DEADLINE, graceful_job)
-            .await
-            .unwrap()
-            .unwrap(),
+        tokio::time::timeout(TEST_DEADLINE, graceful_job).await.unwrap().unwrap(),
         "cleanup-finished"
     );
 }
@@ -413,14 +367,8 @@ async fn shared_shutdown_flag_releases_a_real_cache_reader_waiting_for_its_heade
     use transcode::{TranscodeMode, TranscodeQuality};
 
     let lifecycle = Shutdown::new();
-    let cache =
-        StreamCache::new(std::path::PathBuf::new(), true).with_shutdown_flag(lifecycle.flag());
-    let key = CacheKey::new(
-        "unproduced",
-        20,
-        TranscodeMode::Fixed,
-        TranscodeQuality::High,
-    );
+    let cache = StreamCache::new(std::path::PathBuf::new(), true).with_shutdown_flag(lifecycle.flag());
+    let key = CacheKey::new("unproduced", 20, TranscodeMode::Fixed, TranscodeQuality::High);
     let writer = cache.writer(key.clone()).unwrap().unwrap();
     let reader = cache.reader(&key).unwrap().unwrap();
     let (tx, receiver_kept_open) = tokio::sync::mpsc::channel(1);
@@ -429,17 +377,11 @@ async fn shared_shutdown_flag_releases_a_real_cache_reader_waiting_for_its_heade
         started_tx.send(()).unwrap();
         reader.stream_to(0, &tx)
     });
-    tokio::time::timeout(TEST_DEADLINE, started_rx)
-        .await
-        .unwrap()
-        .unwrap();
+    tokio::time::timeout(TEST_DEADLINE, started_rx).await.unwrap().unwrap();
+
     assert!(lifecycle.drain(TEST_DEADLINE).await);
     assert_eq!(
-        tokio::time::timeout(TEST_DEADLINE, reader_job)
-            .await
-            .unwrap()
-            .unwrap()
-            .unwrap_err(),
+        tokio::time::timeout(TEST_DEADLINE, reader_job).await.unwrap().unwrap().unwrap_err(),
         "server shutting down"
     );
     // The connection receiver and cache writer still exist. The shared stop

@@ -1,7 +1,14 @@
-﻿#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ByteRange {
     pub start: u64,
     pub end: u64,
+}
+
+impl ByteRange {
+    /// The parsed start and end offsets are both inclusive.
+    pub fn byte_count(self) -> u64 {
+        self.end.saturating_sub(self.start).saturating_add(1)
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -11,16 +18,12 @@ pub enum RangeError {
 }
 
 pub fn parse_range_header(value: &str, size: u64) -> Result<ByteRange, RangeError> {
-    let value = value.trim();
-    if !value.starts_with("bytes=") {
-        return Err(RangeError::Invalid);
-    }
+    let range = value.trim().strip_prefix("bytes=").ok_or(RangeError::Invalid)?;
 
     if size == 0 {
         return Err(RangeError::Unsatisfiable);
     }
 
-    let range = &value[6..];
     if range.contains(',') {
         return Err(RangeError::Invalid);
     }
@@ -29,11 +32,13 @@ pub fn parse_range_header(value: &str, size: u64) -> Result<ByteRange, RangeErro
         if suffix.is_empty() {
             return Err(RangeError::Invalid);
         }
+
         let suffix: u64 = suffix.parse().map_err(|_| RangeError::Invalid)?;
         if suffix == 0 {
             return Err(RangeError::Unsatisfiable);
         }
-        let start = if suffix >= size { 0 } else { size - suffix };
+
+        let start = size.saturating_sub(suffix);
         let end = size - 1;
         return Ok(ByteRange { start, end });
     }
@@ -41,6 +46,7 @@ pub fn parse_range_header(value: &str, size: u64) -> Result<ByteRange, RangeErro
     let mut parts = range.splitn(2, '-');
     let start_str = parts.next().unwrap_or("");
     let end_str = parts.next().unwrap_or("");
+
     if start_str.is_empty() {
         return Err(RangeError::Invalid);
     }
@@ -57,11 +63,8 @@ pub fn parse_range_header(value: &str, size: u64) -> Result<ByteRange, RangeErro
         if end < start {
             return Err(RangeError::Invalid);
         }
-        if end >= size {
-            size - 1
-        } else {
-            end
-        }
+
+        end.min(size - 1)
     };
 
     Ok(ByteRange { start, end })

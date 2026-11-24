@@ -31,32 +31,20 @@ impl ArtistArtworkKind {
 // These helpers perform filesystem I/O. Request handlers call them on a
 // blocking worker, and only for the artists in the requested page or image.
 pub(crate) fn recover_artist_artwork(metadata_root: &Path, artist: &mut Artist) {
-    if artist
-        .logo_ref
-        .as_deref()
-        .is_none_or(|value| value.trim().is_empty())
-    {
-        artist.logo_ref =
-            stored_artist_artwork_ref(metadata_root, &artist.id, ArtistArtworkKind::Logo);
+    if artist.logo_ref.as_deref().is_none_or(|value| value.trim().is_empty()) {
+        artist.logo_ref = stored_artist_artwork_ref(metadata_root, &artist.id, ArtistArtworkKind::Logo);
     }
-    if artist
-        .banner_ref
-        .as_deref()
-        .is_none_or(|value| value.trim().is_empty())
-    {
-        artist.banner_ref =
-            stored_artist_artwork_ref(metadata_root, &artist.id, ArtistArtworkKind::Banner);
+
+    if artist.banner_ref.as_deref().is_none_or(|value| value.trim().is_empty()) {
+        artist.banner_ref = stored_artist_artwork_ref(metadata_root, &artist.id, ArtistArtworkKind::Banner);
     }
 }
 
-pub(crate) fn stored_artist_artwork_ref(
-    metadata_root: &Path,
-    artist_id: &str,
-    kind: ArtistArtworkKind,
-) -> Option<String> {
+pub(crate) fn stored_artist_artwork_ref(metadata_root: &Path, artist_id: &str, kind: ArtistArtworkKind) -> Option<String> {
     if !is_filename(artist_id) {
         return None;
     }
+
     let directory = kind.directory();
     let base = metadata_root.join(directory);
     let record = std::fs::read(base.join(format!("{artist_id}.source"))).ok()?;
@@ -64,20 +52,21 @@ pub(crate) fn stored_artist_artwork_ref(
     if source.url.trim().is_empty() || !is_filename(&source.filename) {
         return None;
     }
+
     let versioned_name = source.filename.strip_prefix(&format!("{artist_id}."))?;
     let (version, extension) = versioned_name.split_once('.')?;
     // Only trust the content-versioned format written by the downloader.
     // Legacy files without a source record may belong to an old identity.
-    if version.len() != 64
-        || !version.bytes().all(|value| value.is_ascii_hexdigit())
-        || !matches!(extension, "jpg" | "jpeg" | "png" | "gif" | "webp")
+    if version.len() != 64 || !version.bytes().all(|value| value.is_ascii_hexdigit()) || !matches!(extension, "jpg" | "jpeg" | "png" | "gif" | "webp")
     {
         return None;
     }
+
     let metadata = std::fs::metadata(base.join(&source.filename)).ok()?;
     if !metadata.is_file() || metadata.len() == 0 {
         return None;
     }
+
     Some(format!("{directory}/{}", source.filename))
 }
 
@@ -87,17 +76,15 @@ fn is_filename(value: &str) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
     use std::path::PathBuf;
+
+    use super::*;
 
     struct TestDirectory(PathBuf);
 
     impl TestDirectory {
         fn new() -> Self {
-            let path = std::env::temp_dir().join(format!(
-                "phonolite-artist-recovery-{}",
-                uuid::Uuid::new_v4()
-            ));
+            let path = std::env::temp_dir().join(format!("phonolite-artist-recovery-{}", uuid::Uuid::new_v4()));
             std::fs::create_dir_all(&path).unwrap();
             Self(path)
         }
@@ -209,6 +196,7 @@ mod tests {
             .unwrap();
             assert!(stored_artist_artwork_ref(&dir.0, "artist", ArtistArtworkKind::Logo).is_none());
         }
+
         std::fs::write(dir.0.join("logos/artist.source"), b"invalid JSON").unwrap();
         assert!(stored_artist_artwork_ref(&dir.0, "artist", ArtistArtworkKind::Logo).is_none());
         assert!(stored_artist_artwork_ref(&dir.0, "../artist", ArtistArtworkKind::Logo).is_none());

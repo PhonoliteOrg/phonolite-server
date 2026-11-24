@@ -1,4 +1,5 @@
 //! The console ships in the executable; disk assets are an explicit development override.
+
 use std::{env, fs, io, path::PathBuf};
 
 use bytes::Bytes;
@@ -23,9 +24,7 @@ impl WebAssets {
 
     pub(super) fn get(&self, name: &str) -> Option<WebAsset> {
         // Exact catalog lookup also limits disk overrides to known console files.
-        let index = EMBEDDED_WEB_ASSETS
-            .binary_search_by_key(&name, |(name, _)| *name)
-            .ok()?;
+        let index = EMBEDDED_WEB_ASSETS.binary_search_by_key(&name, |(name, _)| *name).ok()?;
         Some(match &self.root {
             Some(root) => WebAsset::File(root.join(name)),
             None => WebAsset::Embedded(EMBEDDED_WEB_ASSETS[index].1),
@@ -44,8 +43,7 @@ impl WebAsset {
             Self::Embedded(data) => std::str::from_utf8(data)
                 .map(str::to_owned)
                 .map_err(|err| format!("invalid UTF-8 in embedded template: {err}")),
-            Self::File(path) => fs::read_to_string(&path)
-                .map_err(|err| format!("failed to read {}: {err}", path.display())),
+            Self::File(path) => fs::read_to_string(&path).map_err(|err| format!("failed to read {}: {err}", path.display())),
         }
     }
 
@@ -73,8 +71,10 @@ mod tests {
             let WebAsset::Embedded(_) = assets.get(name).unwrap() else {
                 panic!("{name} depends on a disk directory");
             };
+
             assert!(assets.get(name).unwrap().text().unwrap().contains(marker));
         }
+
         for name in [
             "static/css/admin.css",
             "static/js/app.js",
@@ -84,11 +84,9 @@ mod tests {
             "static/icons/lucide/x.svg",
             "static/icons/lucide/LICENSE",
         ] {
-            assert!(
-                matches!(assets.get(name), Some(WebAsset::Embedded(data)) if !data.is_empty()),
-                "{name}"
-            );
+            assert!(matches!(assets.get(name), Some(WebAsset::Embedded(data)) if !data.is_empty()), "{name}");
         }
+
         assert!(EMBEDDED_WEB_ASSETS
             .iter()
             .all(|(name, _)| { name.starts_with("templates/") || name.starts_with("static/") }));
@@ -112,30 +110,12 @@ mod tests {
         std::fs::write(root.join("templates/layout.html"), "custom template").unwrap();
         std::fs::write(root.join("static/js/app.js"), "custom script").unwrap();
         std::fs::write(root.join("static/secret.txt"), "not an asset").unwrap();
-        let assets = WebAssets {
-            root: Some(root.clone()),
-        };
-        assert_eq!(
-            assets.get("templates/layout.html").unwrap().text().unwrap(),
-            "custom template"
-        );
-        assert_eq!(
-            assets
-                .get("static/js/app.js")
-                .unwrap()
-                .bytes()
-                .await
-                .unwrap(),
-            "custom script"
-        );
+        let assets = WebAssets { root: Some(root.clone()) };
+        assert_eq!(assets.get("templates/layout.html").unwrap().text().unwrap(), "custom template");
+        assert_eq!(assets.get("static/js/app.js").unwrap().bytes().await.unwrap(), "custom script");
         assert!(assets.get("static/secret.txt").is_none());
         assert!(assets.get("templates/login.html").unwrap().text().is_err());
-        assert!(assets
-            .get("static/css/admin.css")
-            .unwrap()
-            .bytes()
-            .await
-            .is_err());
+        assert!(assets.get("static/css/admin.css").unwrap().bytes().await.is_err());
         let resolved = root.canonicalize().unwrap();
         assert!(resolved.starts_with(std::env::temp_dir().canonicalize().unwrap()));
         std::fs::remove_dir_all(&resolved).unwrap();

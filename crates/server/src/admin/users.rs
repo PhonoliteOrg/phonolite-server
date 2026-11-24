@@ -8,34 +8,27 @@ use axum::{
     Json,
 };
 
-use crate::admin::presentation::{
-    apply_template, escape_html, html_error, load_template, render_admin_response, PageLayout,
-};
+use super::auth::{ensure_auth_mutation_running, run_auth_commit};
+use super::{admin_user_from_headers, is_admin};
+use crate::admin::presentation::{apply_template, escape_html, html_error, load_template, render_admin_response, PageLayout};
 use crate::auth::{self, AuthUser, UserActivity, UserLogin, UserRole};
 use crate::http::{json_error_response, redirect_to, wants_json};
 use crate::state::{AppState, BulkDeleteForm, NewUserForm, PasswordForm, UpdateUserForm};
-
-use super::auth::{ensure_auth_mutation_running, run_auth_commit};
-use super::{admin_user_from_headers, is_admin};
 
 pub async fn admin_users(State(state): State<AppState>, headers: HeaderMap) -> Response {
     if !state.auth.has_admin().unwrap_or(false) {
         return redirect_to("/setup");
     }
+
     let user = match admin_user_from_headers(&state, &headers) {
         Ok(Some(user)) => user,
         Ok(None) => return redirect_to("/login"),
-        Err(err) => {
-            return html_error(
-                &state,
-                StatusCode::INTERNAL_SERVER_ERROR,
-                format!("auth error: {}", err),
-            )
-        }
+        Err(err) => return html_error(&state, StatusCode::INTERNAL_SERVER_ERROR, format!("auth error: {}", err)),
     };
     if !is_admin(&user) {
         return html_error(&state, StatusCode::FORBIDDEN, "forbidden".to_string());
     }
+
     admin_users_page(&state, &user, None)
 }
 
@@ -44,36 +37,25 @@ pub async fn admin_user_activity(State(state): State<AppState>, headers: HeaderM
         Ok(Some(user)) if is_admin(&user) => {}
         _ => return json_error_response(StatusCode::UNAUTHORIZED, "unauthorized"),
     }
+
     match state.auth.user_activity() {
         Ok(activity) => {
-            let sessions: HashMap<_, _> = activity
-                .into_iter()
-                .map(|(id, activity)| (id, activity.active_sessions))
-                .collect();
+            let sessions: HashMap<_, _> = activity.into_iter().map(|(id, activity)| (id, activity.active_sessions)).collect();
             Json(serde_json::json!({ "sessions": sessions })).into_response()
         }
         Err(error) => json_error_response(StatusCode::INTERNAL_SERVER_ERROR, error.to_string()),
     }
 }
 
-pub async fn admin_create_user(
-    State(state): State<AppState>,
-    headers: HeaderMap,
-    Form(form): Form<NewUserForm>,
-) -> Response {
+pub async fn admin_create_user(State(state): State<AppState>, headers: HeaderMap, Form(form): Form<NewUserForm>) -> Response {
     if let Err(response) = ensure_auth_mutation_running(&state) {
         return response;
     }
+
     let user = match admin_user_from_headers(&state, &headers) {
         Ok(Some(user)) => user,
         Ok(None) => return redirect_to("/login"),
-        Err(err) => {
-            return html_error(
-                &state,
-                StatusCode::INTERNAL_SERVER_ERROR,
-                format!("auth error: {}", err),
-            )
-        }
+        Err(err) => return html_error(&state, StatusCode::INTERNAL_SERVER_ERROR, format!("auth error: {}", err)),
     };
     if !is_admin(&user) {
         return html_error(&state, StatusCode::FORBIDDEN, "forbidden".to_string());
@@ -86,11 +68,8 @@ pub async fn admin_create_user(
             if wants_json(&headers) {
                 return json_error_response(StatusCode::FORBIDDEN, "superadmin role is reserved");
             }
-            return admin_users_page(
-                &state,
-                &user,
-                Some("superadmin role is reserved".to_string()),
-            );
+
+            return admin_users_page(&state, &user, Some("superadmin role is reserved".to_string()));
         }
         Some(_) => UserRole::User,
     };
@@ -119,9 +98,7 @@ pub async fn admin_create_user(
             if wants_json(&headers) {
                 let status = match err {
                     auth::AuthError::UserExists => StatusCode::CONFLICT,
-                    auth::AuthError::InvalidUsername | auth::AuthError::InvalidPassword => {
-                        StatusCode::BAD_REQUEST
-                    }
+                    auth::AuthError::InvalidUsername | auth::AuthError::InvalidPassword => StatusCode::BAD_REQUEST,
                     auth::AuthError::SuperAdminProtected => StatusCode::FORBIDDEN,
                     _ => StatusCode::INTERNAL_SERVER_ERROR,
                 };
@@ -142,16 +119,11 @@ pub async fn admin_set_password(
     if let Err(response) = ensure_auth_mutation_running(&state) {
         return response;
     }
+
     let user = match admin_user_from_headers(&state, &headers) {
         Ok(Some(user)) => user,
         Ok(None) => return redirect_to("/login"),
-        Err(err) => {
-            return html_error(
-                &state,
-                StatusCode::INTERNAL_SERVER_ERROR,
-                format!("auth error: {}", err),
-            )
-        }
+        Err(err) => return html_error(&state, StatusCode::INTERNAL_SERVER_ERROR, format!("auth error: {}", err)),
     };
     if !is_admin(&user) {
         return html_error(&state, StatusCode::FORBIDDEN, "forbidden".to_string());
@@ -163,35 +135,24 @@ pub async fn admin_set_password(
             if wants_json(&headers) {
                 return json_error_response(StatusCode::NOT_FOUND, "user not found");
             }
+
             return admin_users_page(&state, &user, Some("user not found".to_string()));
         }
         Err(err) => {
             if wants_json(&headers) {
-                return json_error_response(
-                    StatusCode::INTERNAL_SERVER_ERROR,
-                    format!("password update failed: {}", err),
-                );
+                return json_error_response(StatusCode::INTERNAL_SERVER_ERROR, format!("password update failed: {}", err));
             }
-            return admin_users_page(
-                &state,
-                &user,
-                Some(format!("password update failed: {}", err)),
-            );
+
+            return admin_users_page(&state, &user, Some(format!("password update failed: {}", err)));
         }
     };
 
     if target.role == UserRole::SuperAdmin && target.id != user.id {
         if wants_json(&headers) {
-            return json_error_response(
-                StatusCode::FORBIDDEN,
-                "superadmin can only edit its own account",
-            );
+            return json_error_response(StatusCode::FORBIDDEN, "superadmin can only edit its own account");
         }
-        return admin_users_page(
-            &state,
-            &user,
-            Some("superadmin can only edit its own account".to_string()),
-        );
+
+        return admin_users_page(&state, &user, Some("superadmin can only edit its own account".to_string()));
     }
 
     let result = match run_auth_commit(&state, "admin_password_update", move |store| {
@@ -212,39 +173,23 @@ pub async fn admin_set_password(
         }
         Err(err) => {
             if wants_json(&headers) {
-                json_error_response(
-                    StatusCode::BAD_REQUEST,
-                    format!("password update failed: {}", err),
-                )
+                json_error_response(StatusCode::BAD_REQUEST, format!("password update failed: {}", err))
             } else {
-                admin_users_page(
-                    &state,
-                    &user,
-                    Some(format!("password update failed: {}", err)),
-                )
+                admin_users_page(&state, &user, Some(format!("password update failed: {}", err)))
             }
         }
     }
 }
 
-pub async fn admin_delete_user(
-    State(state): State<AppState>,
-    headers: HeaderMap,
-    AxumPath(user_id): AxumPath<String>,
-) -> Response {
+pub async fn admin_delete_user(State(state): State<AppState>, headers: HeaderMap, AxumPath(user_id): AxumPath<String>) -> Response {
     if let Err(response) = ensure_auth_mutation_running(&state) {
         return response;
     }
+
     let user = match admin_user_from_headers(&state, &headers) {
         Ok(Some(user)) => user,
         Ok(None) => return redirect_to("/login"),
-        Err(err) => {
-            return html_error(
-                &state,
-                StatusCode::INTERNAL_SERVER_ERROR,
-                format!("auth error: {}", err),
-            )
-        }
+        Err(err) => return html_error(&state, StatusCode::INTERNAL_SERVER_ERROR, format!("auth error: {}", err)),
     };
     if !is_admin(&user) {
         return html_error(&state, StatusCode::FORBIDDEN, "forbidden".to_string());
@@ -258,6 +203,7 @@ pub async fn admin_delete_user(
             .purge_playback(&user_id)
             .map_err(|err| auth::AuthError::DbError(err.to_string()))?;
         shuffle.purge_user(&user_id);
+
         Ok(())
     })
     .await
@@ -289,34 +235,26 @@ pub async fn admin_delete_user(
     }
 }
 
-pub async fn admin_revoke_sessions(
-    State(state): State<AppState>,
-    headers: HeaderMap,
-    AxumPath(user_id): AxumPath<String>,
-) -> Response {
+pub async fn admin_revoke_sessions(State(state): State<AppState>, headers: HeaderMap, AxumPath(user_id): AxumPath<String>) -> Response {
     if let Err(response) = ensure_auth_mutation_running(&state) {
         return response;
     }
+
     let actor = match admin_user_from_headers(&state, &headers) {
         Ok(Some(actor)) if is_admin(&actor) => actor,
         _ => return json_error_response(StatusCode::UNAUTHORIZED, "unauthorized"),
     };
+
     let target = match state.auth.get_user(&user_id) {
         Ok(Some(target)) => target,
         Ok(None) => return json_error_response(StatusCode::NOT_FOUND, "user not found"),
         Err(err) => return json_error_response(StatusCode::INTERNAL_SERVER_ERROR, err.to_string()),
     };
     if target.role == UserRole::SuperAdmin && target.id != actor.id {
-        return json_error_response(
-            StatusCode::FORBIDDEN,
-            "superadmin can only edit its own account",
-        );
+        return json_error_response(StatusCode::FORBIDDEN, "superadmin can only edit its own account");
     }
-    match run_auth_commit(&state, "admin_revoke_sessions", move |store| {
-        store.revoke_account_sessions(&user_id)
-    })
-    .await
-    {
+
+    match run_auth_commit(&state, "admin_revoke_sessions", move |store| store.revoke_account_sessions(&user_id)).await {
         Ok(Ok(_)) if wants_json(&headers) => users_update_response(&state, &actor),
         Ok(Ok(_)) => redirect_to("/users"),
         Ok(Err(err)) => json_error_response(StatusCode::BAD_REQUEST, err.to_string()),
@@ -333,16 +271,11 @@ pub async fn admin_update_user(
     if let Err(response) = ensure_auth_mutation_running(&state) {
         return response;
     }
+
     let actor = match admin_user_from_headers(&state, &headers) {
         Ok(Some(user)) => user,
         Ok(None) => return redirect_to("/login"),
-        Err(err) => {
-            return html_error(
-                &state,
-                StatusCode::INTERNAL_SERVER_ERROR,
-                format!("auth error: {}", err),
-            )
-        }
+        Err(err) => return html_error(&state, StatusCode::INTERNAL_SERVER_ERROR, format!("auth error: {}", err)),
     };
     if !is_admin(&actor) {
         return html_error(&state, StatusCode::FORBIDDEN, "forbidden".to_string());
@@ -354,31 +287,24 @@ pub async fn admin_update_user(
             if wants_json(&headers) {
                 return json_error_response(StatusCode::NOT_FOUND, "user not found");
             }
+
             return admin_users_page(&state, &actor, Some("user not found".to_string()));
         }
         Err(err) => {
             if wants_json(&headers) {
-                return json_error_response(
-                    StatusCode::INTERNAL_SERVER_ERROR,
-                    format!("update failed: {}", err),
-                );
+                return json_error_response(StatusCode::INTERNAL_SERVER_ERROR, format!("update failed: {}", err));
             }
+
             return admin_users_page(&state, &actor, Some(format!("update failed: {}", err)));
         }
     };
 
     if target.role == UserRole::SuperAdmin && target.id != actor.id {
         if wants_json(&headers) {
-            return json_error_response(
-                StatusCode::FORBIDDEN,
-                "superadmin can only edit its own account",
-            );
+            return json_error_response(StatusCode::FORBIDDEN, "superadmin can only edit its own account");
         }
-        return admin_users_page(
-            &state,
-            &actor,
-            Some("superadmin can only edit its own account".to_string()),
-        );
+
+        return admin_users_page(&state, &actor, Some("superadmin can only edit its own account".to_string()));
     }
 
     let role = match form.role.as_str() {
@@ -389,16 +315,10 @@ pub async fn admin_update_user(
                 UserRole::SuperAdmin
             } else {
                 if wants_json(&headers) {
-                    return json_error_response(
-                        StatusCode::FORBIDDEN,
-                        "superadmin role is reserved",
-                    );
+                    return json_error_response(StatusCode::FORBIDDEN, "superadmin role is reserved");
                 }
-                return admin_users_page(
-                    &state,
-                    &actor,
-                    Some("superadmin role is reserved".to_string()),
-                );
+
+                return admin_users_page(&state, &actor, Some("superadmin role is reserved".to_string()));
             }
         }
         _ => UserRole::User,
@@ -409,11 +329,7 @@ pub async fn admin_update_user(
         role
     };
     let password = form.password.trim();
-    let password = if password.is_empty() {
-        None
-    } else {
-        Some(password.to_string())
-    };
+    let password = if password.is_empty() { None } else { Some(password.to_string()) };
 
     let result = match run_auth_commit(&state, "admin_user_update", move |store| {
         store.update_user(&user_id, &form.username, password.as_deref(), role)
@@ -439,9 +355,7 @@ pub async fn admin_update_user(
             if wants_json(&headers) {
                 let status = match err {
                     auth::AuthError::UserExists => StatusCode::CONFLICT,
-                    auth::AuthError::InvalidUsername | auth::AuthError::InvalidPassword => {
-                        StatusCode::BAD_REQUEST
-                    }
+                    auth::AuthError::InvalidUsername | auth::AuthError::InvalidPassword => StatusCode::BAD_REQUEST,
                     auth::AuthError::SuperAdminProtected => StatusCode::FORBIDDEN,
                     auth::AuthError::UserNotFound => StatusCode::NOT_FOUND,
                     _ => StatusCode::INTERNAL_SERVER_ERROR,
@@ -454,24 +368,15 @@ pub async fn admin_update_user(
     }
 }
 
-pub async fn admin_bulk_delete(
-    State(state): State<AppState>,
-    headers: HeaderMap,
-    Form(form): Form<BulkDeleteForm>,
-) -> Response {
+pub async fn admin_bulk_delete(State(state): State<AppState>, headers: HeaderMap, Form(form): Form<BulkDeleteForm>) -> Response {
     if let Err(response) = ensure_auth_mutation_running(&state) {
         return response;
     }
+
     let actor = match admin_user_from_headers(&state, &headers) {
         Ok(Some(user)) => user,
         Ok(None) => return redirect_to("/login"),
-        Err(err) => {
-            return html_error(
-                &state,
-                StatusCode::INTERNAL_SERVER_ERROR,
-                format!("auth error: {}", err),
-            )
-        }
+        Err(err) => return html_error(&state, StatusCode::INTERNAL_SERVER_ERROR, format!("auth error: {}", err)),
     };
     if !is_admin(&actor) {
         return html_error(&state, StatusCode::FORBIDDEN, "forbidden".to_string());
@@ -487,6 +392,7 @@ pub async fn admin_bulk_delete(
         if wants_json(&headers) {
             return json_error_response(StatusCode::BAD_REQUEST, "no users selected");
         }
+
         return admin_users_page(&state, &actor, Some("no users selected".to_string()));
     }
 
@@ -500,6 +406,7 @@ pub async fn admin_bulk_delete(
                 .map_err(|err| auth::AuthError::DbError(err.to_string()))?;
             shuffle.purge_user(&user_id);
         }
+
         Ok(())
     })
     .await
@@ -517,6 +424,7 @@ pub async fn admin_bulk_delete(
             };
             return json_error_response(status, format!("delete failed: {}", err));
         }
+
         return admin_users_page(&state, &actor, Some(format!("delete failed: {}", err)));
     }
 
@@ -527,24 +435,15 @@ pub async fn admin_bulk_delete(
     }
 }
 
-pub(crate) fn admin_users_page(
-    state: &AppState,
-    current_user: &AuthUser,
-    message: Option<String>,
-) -> Response {
+pub(crate) fn admin_users_page(state: &AppState, current_user: &AuthUser, message: Option<String>) -> Response {
     let user_rows = match render_user_rows(state, current_user) {
         Ok(rows) => rows,
         Err(error) => return html_error(state, StatusCode::INTERNAL_SERVER_ERROR, error),
     };
+
     let template = match load_template(state, "templates/users.html") {
         Ok(template) => template,
-        Err(err) => {
-            return html_error(
-                state,
-                StatusCode::INTERNAL_SERVER_ERROR,
-                format!("template error: {}", err),
-            )
-        }
+        Err(err) => return html_error(state, StatusCode::INTERNAL_SERVER_ERROR, format!("template error: {}", err)),
     };
 
     let modals = [
@@ -561,10 +460,7 @@ pub(crate) fn admin_users_page(
         template,
         &[
             ("error", escape_html(error)),
-            (
-                "error_class",
-                if error.is_empty() { "" } else { " visible" }.to_string(),
-            ),
+            ("error_class", if error.is_empty() { "" } else { " visible" }.to_string()),
             ("current_user_id", escape_html(&current_user.id)),
             (
                 "current_user_role",
@@ -578,13 +474,7 @@ pub(crate) fn admin_users_page(
             ("modals", modals),
         ],
     );
-    render_admin_response(
-        state,
-        StatusCode::OK,
-        "Users",
-        &body,
-        PageLayout::standard(),
-    )
+    render_admin_response(state, StatusCode::OK, "Users", &body, PageLayout::standard())
 }
 
 fn users_update_response(state: &AppState, current_user: &AuthUser) -> Response {
@@ -596,32 +486,25 @@ fn users_update_response(state: &AppState, current_user: &AuthUser) -> Response 
 
 fn render_user_rows(state: &AppState, current_user: &AuthUser) -> Result<String, String> {
     let users = state.auth.list_users().map_err(|error| error.to_string())?;
-    let activity = state
-        .auth
-        .user_activity()
-        .map_err(|error| error.to_string())?;
+    let activity = state.auth.user_activity().map_err(|error| error.to_string())?;
     let row_template = load_template(state, "templates/partials/user_row.html")?;
-    Ok(render_user_rows_html(
-        &row_template,
-        &users,
-        &activity,
-        current_user,
-    ))
+
+    Ok(render_user_rows_html(&row_template, &users, &activity, current_user))
 }
 
 fn render_last_login(login: Option<&UserLogin>) -> String {
     let Some(login) = login else {
         return "Not recorded".to_string();
     };
+
     let timestamp = i64::try_from(login.logged_in_at)
         .ok()
         .and_then(|seconds| time::OffsetDateTime::from_unix_timestamp(seconds).ok());
     let Some(timestamp) = timestamp else {
         return format!("Unknown time — {}", escape_html(&login.device));
     };
-    let datetime = timestamp
-        .format(&time::format_description::well_known::Rfc3339)
-        .unwrap_or_default();
+
+    let datetime = timestamp.format(&time::format_description::well_known::Rfc3339).unwrap_or_default();
     format!(
         "<time datetime=\"{}\">{:04}-{:02}-{:02} {:02}:{:02}:{:02} UTC</time> — {}",
         escape_html(&datetime),
@@ -635,12 +518,7 @@ fn render_last_login(login: Option<&UserLogin>) -> String {
     )
 }
 
-fn render_user_rows_html(
-    row_template: &str,
-    users: &[AuthUser],
-    activity: &HashMap<String, UserActivity>,
-    current_user: &AuthUser,
-) -> String {
+fn render_user_rows_html(row_template: &str, users: &[AuthUser], activity: &HashMap<String, UserActivity>, current_user: &AuthUser) -> String {
     let mut user_rows = String::new();
     for user in users {
         let username = escape_html(&user.username);
@@ -654,42 +532,66 @@ fn render_user_rows_html(
         let can_edit = !is_superadmin || user.id == current_user.id;
         let can_delete = !is_superadmin;
         let checkbox = if can_delete {
-            format!(
-                r#"<input class="row-select" type="checkbox" aria-label="Select {}" />"#,
-                username
-            )
+            format!(r#"<input class="row-select" type="checkbox" aria-label="Select {}" />"#, username)
         } else {
             format!(
                 r#"<input class="row-select" type="checkbox" aria-label="Select {} (protected)" disabled />"#,
                 username
             )
         };
-        let edit_icon = r#"<svg viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M3 17.25V21h3.75L17.81 9.94l-3.75-3.75L3 17.25zm2.92 2.83H5v-.92l9.06-9.06.92.92L5.92 20.08zM20.71 7.04a1.003 1.003 0 0 0 0-1.42l-2.34-2.34a1.003 1.003 0 0 0-1.42 0l-1.83 1.83 3.75 3.75 1.84-1.82z"/></svg>"#;
-        let delete_icon = r#"<svg viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M9 3h6l1 2h4v2h-2v12a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2V7H4V5h4l1-2zm1 6h2v9h-2V9zm4 0h2v9h-2V9z"/></svg>"#;
+        let edit_icon = concat!(
+            r#"<svg viewBox="0 0 24 24" aria-hidden="true" focusable="false">"#,
+            r#"<path d="M3 17.25V21h3.75L17.81 9.94l-3.75-3.75L3 17.25zm2.92 "#,
+            r#"2.83H5v-.92l9.06-9.06.92.92L5.92 20.08zM20.71 7.04a1.003 1.003 0 0 0 "#,
+            r#"0-1.42l-2.34-2.34a1.003 1.003 0 0 0-1.42 0l-1.83 1.83 3.75 3.75 1.84-1.82z"/></svg>"#
+        );
+        let delete_icon = concat!(
+            r#"<svg viewBox="0 0 24 24" aria-hidden="true" focusable="false">"#,
+            r#"<path d="M9 3h6l1 2h4v2h-2v12a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2V7H4V5h4l1-2zm1 6h2v9h-2V9zm4 "#,
+            r#"0h2v9h-2V9z"/></svg>"#
+        );
         let edit_button = if can_edit {
             format!(
-                r#"<button type="button" class="icon-button" data-action="edit" title="Edit user" aria-label="Edit user">{}</button>"#,
+                concat!(
+                    r#"<button type="button" class="icon-button" data-action="edit" title="Edit user" "#,
+                    r#"aria-label="Edit user">{}</button>"#
+                ),
                 edit_icon
             )
         } else {
             format!(
-                r#"<button type="button" class="icon-button" data-action="edit" title="Locked" aria-label="Edit user (locked)" disabled>{}</button>"#,
+                concat!(
+                    r#"<button type="button" class="icon-button" data-action="edit" title="Locked" "#,
+                    r#"aria-label="Edit user (locked)" disabled>{}</button>"#
+                ),
                 edit_icon
             )
         };
         let sessions_button = if can_edit {
-            r#"<button type="button" class="icon-button" data-action="revoke-sessions" title="Sign out all app sessions" aria-label="Sign out all app sessions"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 3h10v2H5v14h8v2H3V3zm13 4 5 5-5 5-1.4-1.4 2.6-2.6H9v-2h8.2l-2.6-2.6L16 7z"/></svg></button>"#.to_string()
+            concat!(
+                r#"<button type="button" class="icon-button" data-action="revoke-sessions" title="Sign out all "#,
+                r#"app sessions" aria-label="Sign out all app sessions">"#,
+                r#"<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 3h10v2H5v14h8v2H3V3zm13 4 5 5-5 "#,
+                r#"5-1.4-1.4 2.6-2.6H9v-2h8.2l-2.6-2.6L16 7z"/></svg></button>"#
+            )
+            .to_string()
         } else {
             String::new()
         };
         let delete_button = if can_delete {
             format!(
-                r#"<button type="button" class="icon-button danger" data-action="delete" title="Delete user" aria-label="Delete user">{}</button>"#,
+                concat!(
+                    r#"<button type="button" class="icon-button danger" data-action="delete" title="Delete user" "#,
+                    r#"aria-label="Delete user">{}</button>"#
+                ),
                 delete_icon
             )
         } else {
             format!(
-                r#"<button type="button" class="icon-button danger" data-action="delete" title="Protected" aria-label="Delete user (protected)" disabled>{}</button>"#,
+                concat!(
+                    r#"<button type="button" class="icon-button danger" data-action="delete" title="Protected" "#,
+                    r#"aria-label="Delete user (protected)" disabled>{}</button>"#
+                ),
                 delete_icon
             )
         };
@@ -700,39 +602,18 @@ fn render_user_rows_html(
                 ("id", escape_html(&user.id)),
                 ("username_raw", escape_html(&user.username)),
                 ("role", escape_html(role)),
-                (
-                    "disabled",
-                    if user.disabled {
-                        "1".to_string()
-                    } else {
-                        "0".to_string()
-                    },
-                ),
-                (
-                    "protected",
-                    if is_superadmin {
-                        "1".to_string()
-                    } else {
-                        "0".to_string()
-                    },
-                ),
+                ("disabled", if user.disabled { "1".to_string() } else { "0".to_string() }),
+                ("protected", if is_superadmin { "1".to_string() } else { "0".to_string() }),
                 ("checkbox", checkbox),
                 ("username", username),
                 ("role_label", role_label),
                 (
                     "active_sessions",
-                    activity
-                        .get(&user.id)
-                        .map_or(0, |entry| entry.active_sessions)
-                        .to_string(),
+                    activity.get(&user.id).map_or(0, |entry| entry.active_sessions).to_string(),
                 ),
                 (
                     "last_login",
-                    render_last_login(
-                        activity
-                            .get(&user.id)
-                            .and_then(|entry| entry.last_login.as_ref()),
-                    ),
+                    render_last_login(activity.get(&user.id).and_then(|entry| entry.last_login.as_ref())),
                 ),
                 ("edit_button", edit_button),
                 ("delete_button", delete_button),
@@ -769,12 +650,7 @@ mod tests {
         let protected = user("super", "Superadmin", UserRole::SuperAdmin);
         let mut ordinary = user("user<&", "A \"B\" & <C>", UserRole::User);
         ordinary.disabled = true;
-        let html = render_user_rows_html(
-            ROW_TEMPLATE,
-            &[protected, ordinary],
-            &HashMap::new(),
-            &actor,
-        );
+        let html = render_user_rows_html(ROW_TEMPLATE, &[protected, ordinary], &HashMap::new(), &actor);
         assert_eq!(html.matches("class=\"user-row\"").count(), 2);
         assert!(html.contains("data-user-id=\"user&lt;&amp;\""));
         assert!(html.contains("data-username=\"A &quot;B&quot; &amp; &lt;C&gt;\""));
@@ -789,12 +665,7 @@ mod tests {
     #[test]
     fn refreshed_superadmin_rows_allow_self_edit_and_empty_lists_have_a_table_row() {
         let actor = user("super", "Superadmin", UserRole::SuperAdmin);
-        let html = render_user_rows_html(
-            ROW_TEMPLATE,
-            std::slice::from_ref(&actor),
-            &HashMap::new(),
-            &actor,
-        );
+        let html = render_user_rows_html(ROW_TEMPLATE, std::slice::from_ref(&actor), &HashMap::new(), &actor);
         assert!(html.contains("aria-label=\"Edit user\""));
         assert!(!html.contains("Edit user (locked)"));
         assert!(html.contains("Delete user (protected)"));
@@ -818,10 +689,12 @@ mod tests {
                 }),
             },
         )]);
-        let html =
-            render_user_rows_html(ROW_TEMPLATE, &[listener, actor.clone()], &activity, &actor);
+        let html = render_user_rows_html(ROW_TEMPLATE, &[listener, actor.clone()], &activity, &actor);
         assert!(html.contains("<td class=\"user-sessions\">2</td>"));
-        assert!(html.contains("<time datetime=\"2023-11-14T22:13:20Z\">2023-11-14 22:13:20 UTC</time> — Phonolite on &lt;Android&gt; &amp; &quot;tablet&quot;"));
+        assert!(html.contains(
+            "<time datetime=\"2023-11-14T22:13:20Z\">2023-11-14 22:13:20 UTC</time> — Phonolite \
+            on &lt;Android&gt; &amp; &quot;tablet&quot;"
+        ));
         assert!(html.contains("<td class=\"user-sessions\">0</td>"));
         assert!(html.contains("<td class=\"user-last-login\">Not recorded</td>"));
         assert!(!html.contains("{{active_sessions}}"));

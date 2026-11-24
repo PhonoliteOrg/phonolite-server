@@ -1,4 +1,5 @@
 //! Opt-in, monotonic performance measurements. Never records request bodies or tokens.
+
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::OnceLock;
 use std::time::{Duration, Instant};
@@ -7,8 +8,7 @@ use axum::extract::{MatchedPath, Request};
 use axum::middleware::Next;
 use axum::response::Response;
 use tower_http::trace::{
-    DefaultMakeSpan, DefaultOnEos, DefaultOnFailure, DefaultOnRequest, DefaultOnResponse, MakeSpan,
-    OnEos, OnFailure, OnRequest, OnResponse,
+    DefaultMakeSpan, DefaultOnEos, DefaultOnFailure, DefaultOnRequest, DefaultOnResponse, MakeSpan, OnEos, OnFailure, OnRequest, OnResponse,
 };
 use tower_http::LatencyUnit;
 use tracing::{Level, Span};
@@ -42,9 +42,11 @@ pub async fn http_request(request: Request, next: Next) -> Response {
     if polling {
         response.extensions_mut().insert(ConsolePollResponse);
     }
+
     if let Some((route, method, started)) = measurement {
         log_http_measurement(&response, &method, &route, started);
     }
+
     response
 }
 
@@ -78,9 +80,7 @@ pub fn trace_span<B>(request: &axum::http::Request<B>) -> Span {
 }
 
 pub fn trace_request<B>(request: &axum::http::Request<B>, span: &Span) {
-    if !is_console_poll(request.method(), request.uri().path())
-        && crate::metadata_requests::request_kind(request.uri().path()).is_none()
-    {
+    if !is_console_poll(request.method(), request.uri().path()) && crate::metadata_requests::request_kind(request.uri().path()).is_none() {
         DefaultOnRequest::new().on_request(request, span);
     }
 }
@@ -93,11 +93,7 @@ pub fn trace_end(trailers: Option<&axum::http::HeaderMap>, duration: Duration, s
     }
 }
 
-pub fn trace_failure(
-    failure: tower_http::classify::ServerErrorsFailureClass,
-    latency: Duration,
-    span: &Span,
-) {
+pub fn trace_failure(failure: tower_http::classify::ServerErrorsFailureClass, latency: Duration, span: &Span) {
     // Dedicated metadata diagnostics include HTTP and body failures. Avoid a
     // second copy in the severity logs through TraceLayer's default callback.
     if !metadata_trace_span(span) {
@@ -106,17 +102,11 @@ pub fn trace_failure(
 }
 
 fn metadata_trace_span(span: &Span) -> bool {
-    span.metadata()
-        .is_some_and(|metadata| metadata.target() == "metadata_request")
+    span.metadata().is_some_and(|metadata| metadata.target() == "metadata_request")
 }
 
 pub fn trace_response<B>(response: &axum::http::Response<B>, latency: Duration, span: &Span) {
-    if !quiet_poll_response(response)
-        && response
-            .extensions()
-            .get::<crate::metadata_requests::MetadataResponse>()
-            .is_none()
-    {
+    if !quiet_poll_response(response) && response.extensions().get::<crate::metadata_requests::MetadataResponse>().is_none() {
         DefaultOnResponse::new()
             .level(Level::INFO)
             .latency_unit(LatencyUnit::Millis)
@@ -128,13 +118,11 @@ fn log_http_measurement(response: &Response, method: &str, route: &str, started:
     if quiet_poll_response(response) {
         return;
     }
-    if response
-        .extensions()
-        .get::<crate::metadata_requests::MetadataResponse>()
-        .is_some()
-    {
+
+    if response.extensions().get::<crate::metadata_requests::MetadataResponse>().is_some() {
         return;
     }
+
     let declared_response_bytes = response
         .headers()
         .get(axum::http::header::CONTENT_LENGTH)
@@ -168,7 +156,9 @@ impl MetadataTiming {
         if !enabled() {
             return None;
         }
+
         let started = Instant::now();
+
         Some(Self {
             operation_id: next_id(),
             kind,
@@ -215,15 +205,11 @@ pub struct OperationTiming {
 }
 
 impl OperationTiming {
-    pub fn new(
-        session_id: u64,
-        kind: &'static str,
-        request_id: Option<u64>,
-        seek_id: Option<u32>,
-    ) -> Option<Self> {
+    pub fn new(session_id: u64, kind: &'static str, request_id: Option<u64>, seek_id: Option<u32>) -> Option<Self> {
         if !enabled() {
             return None;
         }
+
         let timing = Self {
             session_id,
             operation_id: next_id(),
@@ -233,6 +219,7 @@ impl OperationTiming {
             started: Instant::now(),
         };
         timing.stage("command_received");
+
         Some(timing)
     }
 
@@ -293,13 +280,7 @@ impl StreamProfile {
         self.blocked_calls = self.blocked_calls.saturating_add(1);
     }
 
-    pub fn sample(
-        &mut self,
-        stream_id: u64,
-        buffered_bytes: usize,
-        client_buffer_ms: u32,
-        paused: bool,
-    ) {
+    pub fn sample(&mut self, stream_id: u64, buffered_bytes: usize, client_buffer_ms: u32, paused: bool) {
         let now = Instant::now();
         let interval = now.duration_since(self.last_sample);
         tracing::info!(
@@ -313,7 +294,8 @@ impl StreamProfile {
             interval_ms = milliseconds(interval),
             submitted_bytes = self.submitted_bytes,
             interval_submitted_bytes = self.interval_submitted_bytes,
-            submitted_bytes_per_second = self.interval_submitted_bytes as f64 / interval.as_secs_f64().max(f64::EPSILON),
+            submitted_bytes_per_second = self.interval_submitted_bytes as f64
+                / interval.as_secs_f64().max(f64::EPSILON),
             blocked_calls = self.blocked_calls,
             buffered_bytes,
             client_buffer_ms,
@@ -331,17 +313,20 @@ pub fn is_audio_frame(bytes: &[u8]) -> bool {
     if bytes.starts_with(b"OPUSR01\0") || bytes.len() < 3 {
         return false;
     }
+
     let length = u16::from_le_bytes([bytes[0], bytes[1]]) as usize;
     length != 0 && length != u16::MAX as usize && bytes.len() == length + 2
 }
 
 #[cfg(test)]
 mod tests {
-    use super::is_audio_frame;
-    use axum::body::Body;
-    use axum::http::{Method, Request, StatusCode};
     use std::io::{self, Write};
     use std::sync::Arc;
+
+    use axum::body::Body;
+    use axum::http::{Method, Request, StatusCode};
+
+    use super::is_audio_frame;
 
     #[derive(Clone)]
     struct Capture(Arc<parking_lot::Mutex<Vec<u8>>>);
@@ -349,6 +334,7 @@ mod tests {
     impl Write for Capture {
         fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
             self.0.lock().extend_from_slice(bytes);
+
             Ok(bytes.len())
         }
 
@@ -379,23 +365,17 @@ mod tests {
                     assert!(span.id().is_some(), "metadata marker disabled at {level}");
                     let mut response = axum::response::Response::new(Body::empty());
                     *response.status_mut() = StatusCode::SERVICE_UNAVAILABLE;
-                    response
-                        .extensions_mut()
-                        .insert(crate::metadata_requests::MetadataResponse);
+                    response.extensions_mut().insert(crate::metadata_requests::MetadataResponse);
                     let latency = std::time::Duration::from_millis(1);
                     super::trace_request(&request, &span);
                     super::trace_response(&response, latency, &span);
                     super::trace_failure(
-                        tower_http::classify::ServerErrorsFailureClass::StatusCode(
-                            StatusCode::SERVICE_UNAVAILABLE,
-                        ),
+                        tower_http::classify::ServerErrorsFailureClass::StatusCode(StatusCode::SERVICE_UNAVAILABLE),
                         latency,
                         &span,
                     );
                     super::trace_failure(
-                        tower_http::classify::ServerErrorsFailureClass::Error(
-                            "artwork source read failed".into(),
-                        ),
+                        tower_http::classify::ServerErrorsFailureClass::Error("artwork source read failed".into()),
                         latency,
                         &span,
                     );
@@ -403,10 +383,7 @@ mod tests {
                     super::log_http_measurement(&response, "GET", path, std::time::Instant::now());
                 }
             });
-            assert!(
-                output.lock().is_empty(),
-                "metadata callbacks duplicated logs with maximum level {level}"
-            );
+            assert!(output.lock().is_empty(), "metadata callbacks duplicated logs with maximum level {level}");
         }
     }
 
@@ -421,30 +398,20 @@ mod tests {
             .with_writer(move || writer.clone())
             .finish();
         tracing::subscriber::with_default(subscriber, || {
-            let request = Request::builder()
-                .uri("/api/player/settings")
-                .body(Body::empty())
-                .unwrap();
+            let request = Request::builder().uri("/api/player/settings").body(Body::empty()).unwrap();
             let span = super::trace_span(&request);
-            assert!(
-                span.id().is_none(),
-                "ordinary DEBUG span should be filtered"
-            );
+            assert!(span.id().is_none(), "ordinary DEBUG span should be filtered");
             let mut response = axum::response::Response::new(Body::empty());
             *response.status_mut() = StatusCode::SERVICE_UNAVAILABLE;
             let latency = std::time::Duration::from_millis(1);
             super::trace_response(&response, latency, &span);
             super::trace_failure(
-                tower_http::classify::ServerErrorsFailureClass::StatusCode(
-                    StatusCode::SERVICE_UNAVAILABLE,
-                ),
+                tower_http::classify::ServerErrorsFailureClass::StatusCode(StatusCode::SERVICE_UNAVAILABLE),
                 latency,
                 &span,
             );
             super::trace_failure(
-                tower_http::classify::ServerErrorsFailureClass::Error(
-                    "ordinary response stream failed".into(),
-                ),
+                tower_http::classify::ServerErrorsFailureClass::Error("ordinary response stream failed".into()),
                 latency,
                 &span,
             );
@@ -477,10 +444,7 @@ mod tests {
                     "/performance/data",
                 ] {
                     let request = Request::builder().uri(path).body(Body::empty()).unwrap();
-                    assert!(super::is_console_poll(
-                        request.method(),
-                        request.uri().path()
-                    ));
+                    assert!(super::is_console_poll(request.method(), request.uri().path()));
                     let mut response = axum::response::Response::new(Body::empty());
                     response.extensions_mut().insert(super::ConsolePollResponse);
                     let span = super::trace_span(&request);
@@ -489,59 +453,28 @@ mod tests {
                     super::trace_end(None, std::time::Duration::from_millis(1), &span);
                     // Exercise the profile-enabled completion path explicitly,
                     // independently of the process-wide environment switch.
-                    super::log_http_measurement(
-                        &response,
-                        "GET",
-                        request.uri().path(),
-                        std::time::Instant::now(),
-                    );
+                    super::log_http_measurement(&response, "GET", request.uri().path(), std::time::Instant::now());
                 }
             }
-            assert!(
-                output.lock().is_empty(),
-                "idle observations generated log writes"
-            );
 
-            for status in [
-                StatusCode::UNAUTHORIZED,
-                StatusCode::FORBIDDEN,
-                StatusCode::INTERNAL_SERVER_ERROR,
-            ] {
+            assert!(output.lock().is_empty(), "idle observations generated log writes");
+
+            for status in [StatusCode::UNAUTHORIZED, StatusCode::FORBIDDEN, StatusCode::INTERNAL_SERVER_ERROR] {
                 let mut response = axum::response::Response::new(Body::empty());
                 response.extensions_mut().insert(super::ConsolePollResponse);
                 *response.status_mut() = status;
-                super::trace_response(
-                    &response,
-                    std::time::Duration::from_millis(1),
-                    &tracing::Span::none(),
-                );
-                super::log_http_measurement(
-                    &response,
-                    "GET",
-                    "/logs/tail",
-                    std::time::Instant::now(),
-                );
+                super::trace_response(&response, std::time::Duration::from_millis(1), &tracing::Span::none());
+                super::log_http_measurement(&response, "GET", "/logs/tail", std::time::Instant::now());
             }
-            let request = Request::builder()
-                .method(Method::POST)
-                .uri("/logs/clear")
-                .body(Body::empty())
-                .unwrap();
-            assert!(!super::is_console_poll(
-                request.method(),
-                request.uri().path()
-            ));
+
+            let request = Request::builder().method(Method::POST).uri("/logs/clear").body(Body::empty()).unwrap();
+            assert!(!super::is_console_poll(request.method(), request.uri().path()));
             let span = super::trace_span(&request);
             super::trace_request(&request, &span);
             let response = axum::response::Response::new(Body::empty());
             super::trace_response(&response, std::time::Duration::from_millis(1), &span);
             super::trace_end(None, std::time::Duration::from_millis(1), &span);
-            super::log_http_measurement(
-                &response,
-                "POST",
-                "/logs/clear",
-                std::time::Instant::now(),
-            );
+            super::log_http_measurement(&response, "POST", "/logs/clear", std::time::Instant::now());
         });
         let contents = String::from_utf8(output.lock().clone()).unwrap();
         assert_eq!(contents.matches("finished processing request").count(), 4);

@@ -1,19 +1,12 @@
 //! Decode Ogg Opus packets with the same bundled libopus used for stream encoding.
 
 use codecs_ffi::OpusDecoderWrapper;
-use symphonia::core::audio::{
-    AsAudioBufferRef, AudioBuffer, AudioBufferRef, Channels, Signal, SignalSpec,
-};
-use symphonia::core::codecs::{
-    CodecDescriptor, CodecParameters, Decoder, DecoderOptions, FinalizeResult, CODEC_TYPE_OPUS,
-};
+use symphonia::core::audio::{AsAudioBufferRef, AudioBuffer, AudioBufferRef, Channels, Signal, SignalSpec};
+use symphonia::core::codecs::{CodecDescriptor, CodecParameters, Decoder, DecoderOptions, FinalizeResult, CODEC_TYPE_OPUS};
 use symphonia::core::errors::{decode_error, unsupported_error, Error, Result};
 use symphonia::core::formats::Packet;
 
-pub(super) fn make_decoder(
-    params: &CodecParameters,
-    options: &DecoderOptions,
-) -> Result<Box<dyn Decoder>> {
+pub(super) fn make_decoder(params: &CodecParameters, options: &DecoderOptions) -> Result<Box<dyn Decoder>> {
     if params.codec == CODEC_TYPE_OPUS {
         Ok(Box::new(OpusDecoder::try_new(params, options)?))
     } else {
@@ -34,6 +27,7 @@ impl Decoder for OpusDecoder {
         if params.codec != CODEC_TYPE_OPUS {
             return unsupported_error("Opus decoder received a different codec");
         }
+
         let header = params
             .extra_data
             .as_deref()
@@ -41,10 +35,12 @@ impl Decoder for OpusDecoder {
         if header.len() < 19 || &header[..8] != b"OpusHead" || header[8] > 15 {
             return decode_error("invalid Opus identification header");
         }
+
         let channels = usize::from(header[9]);
         if !matches!(channels, 1 | 2) {
             return unsupported_error("Opus streaming supports mono and stereo audio");
         }
+
         // A basic libopus decoder handles one stream, either mono or coupled stereo.
         // Mapping family 1 is also valid when it describes that same stream layout.
         match header[18] {
@@ -52,28 +48,23 @@ impl Decoder for OpusDecoder {
             1 if header.len() >= 21 + channels
                 && header[19] == 1
                 && usize::from(header[20]) == channels - 1
-                && header[21..21 + channels]
-                    .iter()
-                    .copied()
-                    .eq(0..channels as u8) => {}
+                && header[21..21 + channels].iter().copied().eq(0..channels as u8) => {}
             _ => return unsupported_error("unsupported Opus channel mapping"),
         }
+
         let channel_mask = if channels == 1 {
             Channels::FRONT_LEFT
         } else {
             Channels::FRONT_LEFT | Channels::FRONT_RIGHT
         };
-        if params.sample_rate.is_some_and(|rate| rate != 48_000)
-            || params.channels.is_some_and(|mask| mask != channel_mask)
-        {
+        if params.sample_rate.is_some_and(|rate| rate != 48_000) || params.channels.is_some_and(|mask| mask != channel_mask) {
             return decode_error("Opus codec parameters disagree with the identification header");
         }
+
         let gain = i16::from_le_bytes([header[16], header[17]]);
-        let mut decoder = OpusDecoderWrapper::new(48_000, channels as u8)
-            .map_err(|_| Error::Unsupported("libopus decoder initialization failed"))?;
-        decoder
-            .set_gain(gain)
-            .map_err(|_| Error::DecodeError("invalid Opus output gain"))?;
+        let mut decoder = OpusDecoderWrapper::new(48_000, channels as u8).map_err(|_| Error::Unsupported("libopus decoder initialization failed"))?;
+        decoder.set_gain(gain).map_err(|_| Error::DecodeError("invalid Opus output gain"))?;
+
         Ok(Self {
             params: params.clone(),
             decoder,
@@ -103,28 +94,31 @@ impl Decoder for OpusDecoder {
 
     fn decode(&mut self, packet: &Packet) -> Result<AudioBufferRef<'_>> {
         self.buffer.clear();
+
         if self.reset_failed {
             return decode_error("Opus decoder reset failed");
         }
-        let interleaved = self
-            .decoder
-            .decode(&packet.data)
-            .map_err(|_| Error::DecodeError("invalid Opus packet"))?;
+
+        let interleaved = self.decoder.decode(&packet.data).map_err(|_| Error::DecodeError("invalid Opus packet"))?;
         let frames = interleaved.len() / self.channels;
         let start = packet.trim_start() as usize;
         let end = packet.trim_end() as usize;
         if start.saturating_add(end) > frames {
             return decode_error("Opus packet trimming exceeds decoded frames");
         }
+
         self.buffer.render_reserved(Some(frames - start - end));
         for channel in 0..self.channels {
-            for (output, input) in self.buffer.chan_mut(channel).iter_mut().zip(
-                interleaved[start * self.channels..(frames - end) * self.channels]
-                    .chunks_exact(self.channels),
-            ) {
+            for (output, input) in self
+                .buffer
+                .chan_mut(channel)
+                .iter_mut()
+                .zip(interleaved[start * self.channels..(frames - end) * self.channels].chunks_exact(self.channels))
+            {
                 *output = input[channel];
             }
         }
+
         Ok(self.buffer.as_audio_buffer_ref())
     }
 
@@ -139,8 +133,9 @@ impl Decoder for OpusDecoder {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
     use codecs_ffi::OpusEncoderWrapper;
+
+    use super::*;
 
     fn params(channels: u8, gain: i16) -> CodecParameters {
         let mut header = b"OpusHead\x01".to_vec();
@@ -150,9 +145,7 @@ mod tests {
         header.extend_from_slice(&gain.to_le_bytes());
         header.push(0);
         let mut params = CodecParameters::new();
-        params
-            .for_codec(CODEC_TYPE_OPUS)
-            .with_extra_data(header.into_boxed_slice());
+        params.for_codec(CODEC_TYPE_OPUS).with_extra_data(header.into_boxed_slice());
         params
     }
 
@@ -172,14 +165,14 @@ mod tests {
         for channels in [1, 2] {
             let data = encoded_packet(channels);
             let packet = Packet::new_trimmed_from_slice(0, 0, 600, 120, 240, &data);
-            let mut decoder =
-                make_decoder(&params(channels, 0), &DecoderOptions::default()).unwrap();
+            let mut decoder = make_decoder(&params(channels, 0), &DecoderOptions::default()).unwrap();
             let buffer = decoder.decode(&packet).unwrap();
             assert_eq!(buffer.frames(), 600);
             assert_eq!(buffer.spec().channels.count(), usize::from(channels));
             let AudioBufferRef::S16(buffer) = buffer else {
                 panic!("expected i16 PCM")
             };
+
             assert!(buffer.chan(0).iter().any(|sample| sample.abs() > 100));
         }
     }
@@ -194,11 +187,8 @@ mod tests {
             let AudioBufferRef::S16(buffer) = buffer else {
                 panic!("expected i16 PCM")
             };
-            buffer
-                .chan(0)
-                .iter()
-                .map(|&sample| f64::from(sample).powi(2))
-                .sum::<f64>()
+
+            buffer.chan(0).iter().map(|&sample| f64::from(sample).powi(2)).sum::<f64>()
         };
         let full = energy(normal.decode(&packet).unwrap());
         let reduced = energy(quiet.decode(&packet).unwrap());
@@ -218,20 +208,10 @@ mod tests {
         assert!(make_decoder(&bad, &options).is_err());
         let mut decoder = make_decoder(&params(1, 0), &options).unwrap();
         let data = encoded_packet(1);
-        assert_eq!(
-            decoder
-                .decode(&Packet::new_from_slice(0, 0, 960, &data))
-                .unwrap()
-                .frames(),
-            960
-        );
-        assert!(decoder
-            .decode(&Packet::new_from_slice(0, 0, 0, &[]))
-            .is_err());
+        assert_eq!(decoder.decode(&Packet::new_from_slice(0, 0, 960, &data)).unwrap().frames(), 960);
+        assert!(decoder.decode(&Packet::new_from_slice(0, 0, 0, &[])).is_err());
         assert_eq!(decoder.last_decoded().frames(), 0);
-        assert!(decoder
-            .decode(&Packet::new_trimmed_from_slice(0, 0, 0, 961, 0, &data))
-            .is_err());
+        assert!(decoder.decode(&Packet::new_trimmed_from_slice(0, 0, 0, 961, 0, &data)).is_err());
         assert_eq!(decoder.last_decoded().frames(), 0);
     }
 

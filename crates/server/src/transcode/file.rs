@@ -1,4 +1,5 @@
 //! Continuous, bounded-memory Ogg Opus generation for durable downloads.
+
 use std::io::{self, Write};
 use std::path::Path;
 
@@ -12,17 +13,11 @@ const FRAME_SIZE: usize = 960;
 
 /// Encode all decoded audible samples, rather than relying on rounded library duration.
 /// The callback is checked at read/encode boundaries and can cancel a paused job.
-pub(crate) fn encode(
-    source: &Path,
-    bitrate: u32,
-    output: &mut impl Write,
-    cancelled: &impl Fn() -> bool,
-) -> Result<u64, String> {
+pub(crate) fn encode(source: &Path, bitrate: u32, output: &mut impl Write, cancelled: &impl Fn() -> bool) -> Result<u64, String> {
     let bundle = open_format(source)?;
     let expected_frames = super::source_output_frames(&bundle.track_codec_params);
     let mut format = bundle.format;
-    let mut decoder = opus::make_decoder(&bundle.track_codec_params, &DecoderOptions::default())
-        .map_err(|error| error.to_string())?;
+    let mut decoder = opus::make_decoder(&bundle.track_codec_params, &DecoderOptions::default()).map_err(|error| error.to_string())?;
     let mut encoder = None;
     let mut writer = None;
     let mut resampler = None;
@@ -42,37 +37,34 @@ pub(crate) fn encode(
         if packet.track_id() != bundle.track_id {
             continue;
         }
+
         let decoded = decoder.decode(&packet).map_err(|error| error.to_string())?;
-        let (trim_start, trim_end) =
-            super::packet_trim(bundle.track_codec_params.codec, &packet, decoded.frames())?;
+        let (trim_start, trim_end) = super::packet_trim(bundle.track_codec_params.codec, &packet, decoded.frames())?;
         if decoded.frames() == trim_start + trim_end {
             continue;
         }
+
         let spec = *decoded.spec();
         if encoder.is_none() {
             rate = spec.rate;
             channels = spec.channels.count();
+
             if !matches!(channels, 1 | 2) {
                 return Err("offline Opus supports mono and stereo audio".into());
             }
-            let mut created = OpusEncoderWrapper::new(TARGET_SAMPLE_RATE, channels as u8, bitrate)
-                .map_err(|error| error.to_string())?;
+
+            let mut created = OpusEncoderWrapper::new(TARGET_SAMPLE_RATE, channels as u8, bitrate).map_err(|error| error.to_string())?;
             created.set_vbr(true).map_err(|error| error.to_string())?;
-            pre_skip = u16::try_from(created.lookahead().map_err(|error| error.to_string())?)
-                .map_err(|_| "Opus encoder delay exceeds file limit")?;
+            pre_skip = u16::try_from(created.lookahead().map_err(|error| error.to_string())?).map_err(|_| "Opus encoder delay exceeds file limit")?;
             writer = Some(OggWriter::new(output, channels as u8, pre_skip).map_err(io_error)?);
             encoder = Some(created);
             if rate != TARGET_SAMPLE_RATE {
-                resampler = Some(SincResampler::new(
-                    rate,
-                    TARGET_SAMPLE_RATE,
-                    channels as u8,
-                    0,
-                ));
+                resampler = Some(SincResampler::new(rate, TARGET_SAMPLE_RATE, channels as u8, 0));
             }
         } else if rate != spec.rate || channels != spec.channels.count() {
             return Err("source audio format changes within a track".into());
         }
+
         let input = interleaved_samples(&mut samples, decoded);
         let input = &input[trim_start * channels..input.len() - trim_end * channels];
         let converted;
@@ -85,17 +77,13 @@ pub(crate) fn encode(
         let take = audible_samples(input, channels, audible, expected_frames);
         audible += (take.len() / channels) as u64;
         pcm.extend_from_slice(take);
-        encode_ready(
-            encoder.as_mut().unwrap(),
-            writer.as_mut().unwrap(),
-            &mut pcm,
-            channels,
-            cancelled,
-        )?;
+        encode_ready(encoder.as_mut().unwrap(), writer.as_mut().unwrap(), &mut pcm, channels, cancelled)?;
     }
+
     let Some(mut encoder) = encoder else {
         return Err("source has no decodable audio".into());
     };
+
     let mut writer = writer.unwrap();
     if let Some(resampler) = resampler.as_mut() {
         let tail = resampler.finish();
@@ -103,23 +91,23 @@ pub(crate) fn encode(
         audible += (take.len() / channels) as u64;
         pcm.extend_from_slice(take);
     }
+
     if audible == 0 {
         return Err("source has no audible samples".into());
     }
+
     if expected_frames.is_some_and(|expected| expected != audible) {
-        return Err(
-            "decoded source duration differs from its declared audible sample count".into(),
-        );
+        return Err("decoded source duration differs from its declared audible sample count".into());
     }
+
     // Pad only to drain encoder lookahead. The final granule removes this padding.
     pcm.resize(pcm.len() + usize::from(pre_skip) * channels, 0);
     let frame_samples = FRAME_SIZE * channels;
     pcm.resize(pcm.len().div_ceil(frame_samples) * frame_samples, 0);
     encode_ready(&mut encoder, &mut writer, &mut pcm, channels, cancelled)?;
     check(cancelled)?;
-    writer
-        .finish(audible + u64::from(pre_skip))
-        .map_err(io_error)?;
+    writer.finish(audible + u64::from(pre_skip)).map_err(io_error)?;
+
     Ok(audible)
 }
 
@@ -140,9 +128,7 @@ fn audible_samples(input: &[i16], channels: usize, written: u64, expected: Optio
     // declared audible boundary. Keep that trusted boundary, while still
     // rejecting inputs that end before it. Unknown lengths run to decoded EOF.
     let frames = (input.len() / channels) as u64;
-    let take = expected
-        .map(|total| total.saturating_sub(written).min(frames))
-        .unwrap_or(frames) as usize;
+    let take = expected.map(|total| total.saturating_sub(written).min(frames)).unwrap_or(frames) as usize;
     &input[..take * channels]
 }
 
@@ -163,8 +149,10 @@ fn encode_ready(
         writer.packet(packet).map_err(io_error)?;
         consumed += needed;
     }
+
     pcm.copy_within(consumed.., 0);
     pcm.truncate(pcm.len() - consumed);
+
     Ok(())
 }
 
@@ -197,21 +185,20 @@ impl<'a, W: Write> OggWriter<'a, W> {
         tags.extend_from_slice(vendor);
         tags.extend_from_slice(&0u32.to_le_bytes());
         writer.page(&[tags], 0, 0)?;
+
         Ok(writer)
     }
 
     fn packet(&mut self, packet: Vec<u8>) -> io::Result<()> {
-        let segments: usize = self
-            .pending
-            .iter()
-            .map(|packet| packet.len() / 255 + 1)
-            .sum();
+        let segments: usize = self.pending.iter().map(|packet| packet.len() / 255 + 1).sum();
         if self.pending.len() >= 50 || segments + packet.len() / 255 + 1 > 255 {
             let previous = std::mem::take(&mut self.pending);
             self.granule += previous.len() as u64 * FRAME_SIZE as u64;
             self.page(&previous, self.granule, 0)?;
         }
+
         self.pending.push(packet);
+
         Ok(())
     }
 
@@ -220,11 +207,11 @@ impl<'a, W: Write> OggWriter<'a, W> {
         if packets.is_empty() {
             return Err(io::Error::other("no encoded audio"));
         }
-        if final_granule <= self.granule
-            || final_granule > self.granule + packets.len() as u64 * FRAME_SIZE as u64
-        {
+
+        if final_granule <= self.granule || final_granule > self.granule + packets.len() as u64 * FRAME_SIZE as u64 {
             return Err(io::Error::other("invalid final Opus granule"));
         }
+
         self.page(&packets, final_granule, 4)?;
         self.output.flush()
     }
@@ -232,9 +219,11 @@ impl<'a, W: Write> OggWriter<'a, W> {
     fn page(&mut self, packets: &[Vec<u8>], granule: u64, flags: u8) -> io::Result<()> {
         let segments: usize = packets.iter().map(|packet| packet.len() / 255 + 1).sum();
         let length: usize = packets.iter().map(Vec::len).sum();
+
         if segments > 255 {
             return Err(io::Error::other("Opus packet exceeds Ogg page"));
         }
+
         let mut page = Vec::with_capacity(27 + segments + length);
         page.extend_from_slice(b"OggS\x00");
         page.push(flags);
@@ -247,34 +236,35 @@ impl<'a, W: Write> OggWriter<'a, W> {
             page.resize(page.len() + packet.len() / 255, 255);
             page.push((packet.len() % 255) as u8);
         }
+
         for packet in packets {
             page.extend_from_slice(packet);
         }
+
         let mut crc = 0u32;
         for byte in &page {
             crc ^= u32::from(*byte) << 24;
             for _ in 0..8 {
-                crc = if crc & 0x80000000 != 0 {
-                    (crc << 1) ^ 0x04c11db7
-                } else {
-                    crc << 1
-                };
+                crc = if crc & 0x80000000 != 0 { (crc << 1) ^ 0x04c11db7 } else { crc << 1 };
             }
         }
+
         page[22..26].copy_from_slice(&crc.to_le_bytes());
         self.output.write_all(&page)?;
         self.sequence = self.sequence.wrapping_add(1);
+
         Ok(())
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::*;
     use symphonia::core::formats::FormatOptions;
     use symphonia::core::io::MediaSourceStream;
     use symphonia::core::meta::MetadataOptions;
     use symphonia::core::probe::Hint;
+
+    use super::*;
 
     #[test]
     fn all_presets_are_standard_ogg_with_exact_audible_duration() {
@@ -283,12 +273,10 @@ mod tests {
             let mut bytes = Vec::new();
             let frames = encode(&source, bitrate, &mut bytes, &|| false).unwrap();
             assert_eq!(&bytes[..4], b"OggS");
-            let fixture_dir = Path::new(env!("CARGO_MANIFEST_DIR"))
-                .join("../../target/offline-download-fixtures");
+            let fixture_dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/offline-download-fixtures");
             std::fs::create_dir_all(&fixture_dir).unwrap();
             std::fs::write(fixture_dir.join(format!("tone_{bitrate}.opus")), &bytes).unwrap();
-            let stream =
-                MediaSourceStream::new(Box::new(std::io::Cursor::new(bytes)), Default::default());
+            let stream = MediaSourceStream::new(Box::new(std::io::Cursor::new(bytes)), Default::default());
             let mut hint = Hint::new();
             hint.with_extension("opus");
             let mut format = symphonia::default::get_probe()
@@ -310,6 +298,7 @@ mod tests {
             while let Ok(packet) = format.next_packet() {
                 decoded += decoder.decode(&packet).unwrap().frames() as u64;
             }
+
             assert_eq!(decoded, frames);
         }
     }
@@ -321,8 +310,7 @@ mod tests {
     }
 
     fn decoded_frame_count(bytes: Vec<u8>) -> u64 {
-        let stream =
-            MediaSourceStream::new(Box::new(std::io::Cursor::new(bytes)), Default::default());
+        let stream = MediaSourceStream::new(Box::new(std::io::Cursor::new(bytes)), Default::default());
         let mut hint = Hint::new();
         hint.with_extension("opus");
         let mut format = symphonia::default::get_probe()
@@ -343,6 +331,7 @@ mod tests {
         while let Ok(packet) = format.next_packet() {
             frames += decoder.decode(&packet).unwrap().frames() as u64;
         }
+
         assert_eq!(params.n_frames, Some(frames));
         frames
     }
@@ -362,8 +351,7 @@ mod tests {
             "formats/tone.aiff",
         ] {
             let mut bytes = Vec::new();
-            let frames = encode(&root.join(name), 128_000, &mut bytes, &|| false)
-                .unwrap_or_else(|error| panic!("{name}: {error}"));
+            let frames = encode(&root.join(name), 128_000, &mut bytes, &|| false).unwrap_or_else(|error| panic!("{name}: {error}"));
             assert_eq!(decoded_frame_count(bytes), frames, "{name}");
             assert!(frames >= 19_200, "{name}: {frames}");
         }
@@ -389,23 +377,21 @@ mod tests {
                 bytes.extend_from_slice(&sample.to_le_bytes());
             }
         }
+
         bytes
     }
 
     #[test]
     fn resampling_44100_and_96000_preserves_exact_rounded_audible_length() {
-        let path =
-            std::env::temp_dir().join(format!("phonolite-rendition-{}.wav", uuid::Uuid::new_v4()));
+        let path = std::env::temp_dir().join(format!("phonolite-rendition-{}.wav", uuid::Uuid::new_v4()));
         for (rate, channels, frames) in [(44_100, 1, 17_641), (96_000, 2, 38_401)] {
             std::fs::write(&path, wave(rate, channels, frames)).unwrap();
             let expected = (frames as u64 * 48_000 + u64::from(rate / 2)) / u64::from(rate);
             let mut bytes = Vec::new();
-            assert_eq!(
-                encode(&path, 96_000, &mut bytes, &|| false).unwrap(),
-                expected
-            );
+            assert_eq!(encode(&path, 96_000, &mut bytes, &|| false).unwrap(), expected);
             assert_eq!(decoded_frame_count(bytes), expected);
         }
+
         let mut truncated = wave(48_000, 2, 48_000);
         truncated.truncate(truncated.len() - 10_000);
         std::fs::write(&path, truncated).unwrap();

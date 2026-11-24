@@ -65,9 +65,11 @@ impl<T> Ledger<T> {
                 None => failed = true,
             }
         }
+
         for (id, cpu) in finished {
             self.finish(id, cpu);
         }
+
         if failed || self.incomplete {
             None
         } else {
@@ -105,10 +107,7 @@ impl TrackedChild {
     }
 
     pub(crate) fn try_wait(&mut self) -> std::io::Result<Option<ExitStatus>> {
-        self.cpu
-            .as_ref()
-            .unwrap()
-            .try_wait(self.child.as_mut().unwrap())
+        self.cpu.as_ref().unwrap().try_wait(self.child.as_mut().unwrap())
     }
 
     pub(crate) async fn wait(&mut self) -> std::io::Result<ExitStatus> {
@@ -116,20 +115,19 @@ impl TrackedChild {
             if let Some(status) = self.try_wait()? {
                 return Ok(status);
             }
+
             tokio::time::sleep(Duration::from_millis(10)).await;
         }
     }
 
     pub(crate) fn kill(&mut self) -> std::io::Result<()> {
-        self.cpu
-            .as_ref()
-            .unwrap()
-            .kill(self.child.as_mut().unwrap())
+        self.cpu.as_ref().unwrap().kill(self.child.as_mut().unwrap())
     }
 }
 
 impl std::ops::Deref for TrackedChild {
     type Target = Child;
+
     fn deref(&self) -> &Child {
         self.child.as_ref().unwrap()
     }
@@ -146,20 +144,21 @@ impl Drop for TrackedChild {
         if matches!(self.try_wait(), Ok(Some(_))) {
             return;
         }
+
         let _ = self.kill();
+
         if matches!(self.try_wait(), Ok(Some(_))) {
             return;
         }
+
         let mut child = self.child.take().unwrap();
         let cpu = self.cpu.take().unwrap();
-        let _ = std::thread::Builder::new()
-            .name("worker-cpu-reaper".into())
-            .spawn(move || loop {
-                match cpu.try_wait(&mut child) {
-                    Ok(Some(_)) | Err(_) => break,
-                    Ok(None) => std::thread::sleep(Duration::from_millis(10)),
-                }
-            });
+        let _ = std::thread::Builder::new().name("worker-cpu-reaper".into()).spawn(move || loop {
+            match cpu.try_wait(&mut child) {
+                Ok(Some(_)) | Err(_) => break,
+                Ok(None) => std::thread::sleep(Duration::from_millis(10)),
+            }
+        });
     }
 }
 
@@ -184,6 +183,7 @@ impl WorkerCpu {
                 None
             }
         };
+
         Self {
             id,
             #[cfg(unix)]
@@ -196,12 +196,12 @@ impl WorkerCpu {
         {
             let _ = child;
             let mut ledger = ledger().lock();
+
             if let Some(status) = *self.exit.lock() {
                 return Ok(Some(status));
             }
-            let id = self
-                .id
-                .ok_or_else(|| std::io::Error::other("worker CPU registration failed"))?;
+
+            let id = self.id.ok_or_else(|| std::io::Error::other("worker CPU registration failed"))?;
             let process = ledger
                 .processes
                 .get_mut(&id)
@@ -210,17 +210,20 @@ impl WorkerCpu {
                 Some(cpu) => {
                     let status = *self.exit.lock();
                     ledger.finish(id, cpu);
+
                     Ok(status)
                 }
                 None => Ok(None),
             }
         }
+
         #[cfg(not(unix))]
         {
             let result = child.try_wait();
             if matches!(result, Ok(Some(_))) {
                 self.fold_finished();
             }
+
             result
         }
     }
@@ -239,6 +242,7 @@ impl WorkerCpu {
                 }
             })
         }
+
         #[cfg(not(unix))]
         {
             child.kill()
@@ -246,23 +250,21 @@ impl WorkerCpu {
     }
 
     #[cfg(unix)]
-    fn signal_unix(
-        &self,
-        signal: impl FnOnce(libc::pid_t) -> std::io::Result<()>,
-    ) -> std::io::Result<()> {
+    fn signal_unix(&self, signal: impl FnOnce(libc::pid_t) -> std::io::Result<()>) -> std::io::Result<()> {
         let mut ledger = ledger().lock();
+
         if self.exit.lock().is_some() {
             return Ok(());
         }
-        let id = self
-            .id
-            .ok_or_else(|| std::io::Error::other("worker CPU registration failed"))?;
+
+        let id = self.id.ok_or_else(|| std::io::Error::other("worker CPU registration failed"))?;
         let process = ledger
             .processes
             .get_mut(&id)
             .ok_or_else(|| std::io::Error::other("worker CPU registration missing"))?;
         if let Some(cpu) = process.reap()? {
             ledger.finish(id, cpu);
+
             Ok(())
         } else {
             signal(process.pid)
@@ -272,12 +274,9 @@ impl WorkerCpu {
     #[cfg(not(unix))]
     fn fold_finished(&self) {
         let Some(id) = self.id else { return };
+
         let mut ledger = ledger().lock();
-        if let Some(Usage { cpu, exited: true }) = ledger
-            .processes
-            .get_mut(&id)
-            .and_then(PlatformProcess::read)
-        {
+        if let Some(Usage { cpu, exited: true }) = ledger.processes.get_mut(&id).and_then(PlatformProcess::read) {
             ledger.finish(id, cpu);
         }
     }
@@ -294,31 +293,27 @@ struct PlatformProcess(std::os::windows::io::OwnedHandle);
 impl PlatformProcess {
     fn new(child: &Child) -> Option<Self> {
         use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
+
         use windows_sys::Win32::Foundation::{DuplicateHandle, DUPLICATE_SAME_ACCESS};
         use windows_sys::Win32::System::Threading::GetCurrentProcess;
+
         unsafe {
             let process = GetCurrentProcess();
             let mut copy = std::ptr::null_mut();
-            if DuplicateHandle(
-                process,
-                child.as_raw_handle(),
-                process,
-                &mut copy,
-                0,
-                0,
-                DUPLICATE_SAME_ACCESS,
-            ) == 0
-            {
+            if DuplicateHandle(process, child.as_raw_handle(), process, &mut copy, 0, 0, DUPLICATE_SAME_ACCESS) == 0 {
                 return None;
             }
+
             Some(Self(OwnedHandle::from_raw_handle(copy)))
         }
     }
 
     fn read(&mut self) -> Option<Usage> {
         use std::os::windows::io::AsRawHandle;
+
         use windows_sys::Win32::Foundation::{FILETIME, WAIT_OBJECT_0, WAIT_TIMEOUT};
         use windows_sys::Win32::System::Threading::{GetProcessTimes, WaitForSingleObject};
+
         unsafe {
             // A retained handle remains valid after wait/reap and cannot refer
             // to a reused PID. Read terminal CPU after observing process exit.
@@ -327,24 +322,18 @@ impl PlatformProcess {
                 WAIT_TIMEOUT => false,
                 _ => return None,
             };
+
             let mut creation: FILETIME = std::mem::zeroed();
             let mut exit: FILETIME = std::mem::zeroed();
             let mut kernel: FILETIME = std::mem::zeroed();
             let mut user: FILETIME = std::mem::zeroed();
-            if GetProcessTimes(
-                self.0.as_raw_handle(),
-                &mut creation,
-                &mut exit,
-                &mut kernel,
-                &mut user,
-            ) == 0
-            {
+            if GetProcessTimes(self.0.as_raw_handle(), &mut creation, &mut exit, &mut kernel, &mut user) == 0 {
                 return None;
             }
-            let ticks = |time: FILETIME| {
-                (u64::from(time.dwHighDateTime) << 32) | u64::from(time.dwLowDateTime)
-            };
+
+            let ticks = |time: FILETIME| (u64::from(time.dwHighDateTime) << 32) | u64::from(time.dwLowDateTime);
             let ticks = ticks(kernel).checked_add(ticks(user))?;
+
             Some(Usage {
                 cpu: Duration::new(ticks / 10_000_000, ((ticks % 10_000_000) * 100) as u32),
                 exited,
@@ -370,6 +359,7 @@ impl PlatformProcess {
 
     fn reap(&mut self) -> std::io::Result<Option<Duration>> {
         use std::os::unix::process::ExitStatusExt;
+
         loop {
             let mut status = 0;
             let mut usage: libc::rusage = unsafe { std::mem::zeroed() };
@@ -379,6 +369,7 @@ impl PlatformProcess {
             if result == 0 {
                 return Ok(None);
             }
+
             if result == self.pid {
                 *self.exit.lock() = Some(ExitStatus::from_raw(status));
                 return timeval_duration(usage.ru_utime)
@@ -386,6 +377,7 @@ impl PlatformProcess {
                     .map(Some)
                     .ok_or_else(|| std::io::Error::other("invalid worker CPU time"));
             }
+
             let error = std::io::Error::last_os_error();
             if error.kind() != std::io::ErrorKind::Interrupted {
                 return Err(error);
@@ -397,6 +389,7 @@ impl PlatformProcess {
         if let Some(cpu) = self.reap().ok()? {
             return Some(Usage { cpu, exited: true });
         }
+
         match live_cpu(self.pid) {
             Some(cpu) => Some(Usage { cpu, exited: false }),
             // On platforms that cannot inspect a zombie, retry wait4 once in
@@ -416,10 +409,7 @@ fn timeval_duration(time: libc::timeval) -> Option<Duration> {
 #[cfg(target_os = "linux")]
 fn live_cpu(pid: libc::pid_t) -> Option<Duration> {
     let ticks_per_second = u64::try_from(unsafe { libc::sysconf(libc::_SC_CLK_TCK) }).ok()?;
-    parse_linux_cpu(
-        &std::fs::read_to_string(format!("/proc/{pid}/stat")).ok()?,
-        ticks_per_second,
-    )
+    parse_linux_cpu(&std::fs::read_to_string(format!("/proc/{pid}/stat")).ok()?, ticks_per_second)
 }
 
 #[cfg(any(target_os = "linux", test))]
@@ -427,16 +417,17 @@ fn parse_linux_cpu(stat: &str, ticks_per_second: u64) -> Option<Duration> {
     if ticks_per_second == 0 {
         return None;
     }
+
     // comm may contain spaces and ')' characters. Fields after its final ')'
     // start at field 3; utime/stime are fields 14 and 15, excluding descendants.
     let mut fields = stat.rsplit_once(')')?.1.split_whitespace();
     let user = fields.nth(11)?.parse::<u64>().ok()?;
     let system = fields.next()?.parse::<u64>().ok()?;
     let ticks = user.checked_add(system)?;
+
     Some(Duration::new(
         ticks / ticks_per_second,
-        ((u128::from(ticks % ticks_per_second) * 1_000_000_000) / u128::from(ticks_per_second))
-            as u32,
+        ((u128::from(ticks % ticks_per_second) * 1_000_000_000) / u128::from(ticks_per_second)) as u32,
     ))
 }
 
@@ -444,17 +435,11 @@ fn parse_linux_cpu(stat: &str, ticks_per_second: u64) -> Option<Duration> {
 fn live_cpu(pid: libc::pid_t) -> Option<Duration> {
     unsafe {
         let mut usage: libc::rusage_info_v2 = std::mem::zeroed();
-        if libc::proc_pid_rusage(
-            pid,
-            libc::RUSAGE_INFO_V2,
-            (&mut usage as *mut libc::rusage_info_v2).cast(),
-        ) != 0
-        {
+        if libc::proc_pid_rusage(pid, libc::RUSAGE_INFO_V2, (&mut usage as *mut libc::rusage_info_v2).cast()) != 0 {
             return None;
         }
-        Some(Duration::from_nanos(
-            usage.ri_user_time.checked_add(usage.ri_system_time)?,
-        ))
+
+        Some(Duration::from_nanos(usage.ri_user_time.checked_add(usage.ri_system_time)?))
     }
 }
 
@@ -465,11 +450,13 @@ fn live_cpu(_pid: libc::pid_t) -> Option<Duration> {
 
 #[cfg(not(any(unix, windows)))]
 struct PlatformProcess;
+
 #[cfg(not(any(unix, windows)))]
 impl PlatformProcess {
     fn new(_child: &Child) -> Option<Self> {
         None
     }
+
     fn read(&mut self) -> Option<Usage> {
         None
     }
@@ -485,12 +472,14 @@ mod tests {
         exited: bool,
         failed: bool,
     }
+
     fn read(fake: &mut Fake) -> Option<Usage> {
         (!fake.failed).then_some(Usage {
             cpu: Duration::from_millis(fake.millis),
             exited: fake.exited,
         })
     }
+
     fn process(millis: u64, exited: bool) -> Fake {
         Fake {
             millis,
@@ -545,10 +534,7 @@ mod tests {
     #[test]
     fn linux_cpu_parser_handles_complex_names_and_ignores_child_cpu() {
         let stat = "42 (worker name ) suffix) S 1 2 3 4 5 6 7 8 9 10 125 25 9999 9999";
-        assert_eq!(
-            parse_linux_cpu(stat, 100),
-            Some(Duration::from_millis(1500))
-        );
+        assert_eq!(parse_linux_cpu(stat, 100), Some(Duration::from_millis(1500)));
         assert_eq!(parse_linux_cpu(stat, 0), None);
         assert_eq!(parse_linux_cpu("truncated", 100), None);
         assert_eq!(parse_linux_cpu("42 (x) S 1 2", 100), None);
@@ -558,14 +544,13 @@ mod tests {
     #[test]
     fn a_reaped_worker_cannot_signal_a_reused_pid() {
         use std::os::unix::process::ExitStatusExt;
+
         let worker = WorkerCpu {
             id: None,
             exit: std::sync::Arc::new(Mutex::new(Some(ExitStatus::from_raw(0)))),
         };
         // Simulate sampling having already reaped/removed this worker. No child
         // is launched; a late kill must return before looking up or signalling PID.
-        worker
-            .signal_unix(|_| panic!("signalled an already reaped worker"))
-            .unwrap();
+        worker.signal_unix(|_| panic!("signalled an already reaped worker")).unwrap();
     }
 }

@@ -63,8 +63,7 @@ pub fn build_shuffle_queue(
         }
         ShuffleMode::Custom => {
             let (tracks, _) = library.list_tracks(None, usize::MAX, 0)?;
-            let artist_filter: HashSet<&str> =
-                custom_artist_ids.iter().map(|id| id.as_str()).collect();
+            let artist_filter: HashSet<&str> = custom_artist_ids.iter().map(|id| id.as_str()).collect();
             let genre_filter: HashSet<String> = custom_genres
                 .iter()
                 .map(|genre| genre.trim().to_ascii_lowercase())
@@ -96,34 +95,23 @@ pub fn build_shuffle_queue(
                         if matches_genres_raw(&track.genres, &genre_filter) {
                             true
                         } else {
-                            let album_genres = cached_album_genres(
-                                library,
-                                &track.album_id,
-                                &mut album_genres_cache,
-                            )?;
+                            let album_genres = cached_album_genres(library, &track.album_id, &mut album_genres_cache)?;
                             if matches_genres_normalized(&album_genres, &genre_filter) {
                                 true
                             } else {
                                 let artist_ids = match scoped_artist_ids {
                                     Some(ids) => ids,
-                                    None => credited_artist_ids(
-                                        library,
-                                        &track,
-                                        &mut album_artist_cache,
-                                    )?,
+                                    None => credited_artist_ids(library, &track, &mut album_artist_cache)?,
                                 };
                                 let mut matched = false;
                                 for artist_id in artist_ids {
-                                    let artist_genres = cached_artist_genres(
-                                        library,
-                                        &artist_id,
-                                        &mut artist_genres_cache,
-                                    )?;
+                                    let artist_genres = cached_artist_genres(library, &artist_id, &mut artist_genres_cache)?;
                                     if matches_genres_normalized(&artist_genres, &genre_filter) {
                                         matched = true;
                                         break;
                                     }
                                 }
+
                                 matched
                             }
                         }
@@ -148,15 +136,13 @@ pub fn build_shuffle_queue(
         }
         ShuffleMode::Liked => {
             let (tracks, _) = library.list_tracks(None, usize::MAX, 0)?;
-            tracks
-                .into_iter()
-                .filter(|track| liked_set.contains(&track.id))
-                .collect()
+            tracks.into_iter().filter(|track| liked_set.contains(&track.id)).collect()
         }
     };
 
     let mut rng = rand::rng();
     tracks.shuffle(&mut rng);
+
     Ok(tracks)
 }
 
@@ -177,6 +163,7 @@ pub fn artist_album_tracks(library: &Library, artist_id: &str) -> Result<Vec<Tra
         album_tracks.retain(|track| seen.insert(track.id.clone()));
         tracks.append(&mut album_tracks);
     }
+
     Ok(tracks)
 }
 
@@ -191,6 +178,7 @@ pub fn artist_tracks(library: &Library, artist_id: &str) -> Result<Vec<Track>, L
         album_tracks.retain(|track| seen.insert(track.id.clone()));
         tracks.append(&mut album_tracks);
     }
+
     for contribution in releases
         .collab_albums
         .into_iter()
@@ -205,6 +193,7 @@ pub fn artist_tracks(library: &Library, artist_id: &str) -> Result<Vec<Track>, L
             }
         }
     }
+
     tracks.sort_by(|a, b| {
         a.album_id
             .cmp(&b.album_id)
@@ -212,6 +201,7 @@ pub fn artist_tracks(library: &Library, artist_id: &str) -> Result<Vec<Track>, L
             .then_with(|| a.track_no.unwrap_or(0).cmp(&b.track_no.unwrap_or(0)))
             .then_with(|| a.title.cmp(&b.title))
     });
+
     Ok(tracks)
 }
 
@@ -245,6 +235,7 @@ pub(crate) fn credited_artist_ids(
             ids.push(credit.artist_id);
         }
     }
+
     if !album_cache.contains_key(&track.album_id) {
         let mut album_ids = library
             .album_credits(&track.album_id)?
@@ -262,29 +253,30 @@ pub(crate) fn credited_artist_ids(
                 }
             }
         }
+
         album_cache.insert(track.album_id.clone(), album_ids);
     }
+
     for id in &album_cache[&track.album_id] {
         if !ids.contains(id) {
             ids.push(id.clone());
         }
     }
+
     Ok(ids)
 }
 
-pub(crate) fn cached_album_genres(
-    library: &Library,
-    album_id: &str,
-    cache: &mut HashMap<String, Vec<String>>,
-) -> Result<Vec<String>, ShuffleError> {
+pub(crate) fn cached_album_genres(library: &Library, album_id: &str, cache: &mut HashMap<String, Vec<String>>) -> Result<Vec<String>, ShuffleError> {
     if let Some(genres) = cache.get(album_id) {
         return Ok(genres.clone());
     }
+
     let genres = match library.get_album(album_id)? {
         Some(album) => normalize_genres(&album.genres),
         None => Vec::new(),
     };
     cache.insert(album_id.to_string(), genres.clone());
+
     Ok(genres)
 }
 
@@ -296,20 +288,24 @@ pub(crate) fn cached_artist_genres(
     if let Some(genres) = cache.get(artist_id) {
         return Ok(genres.clone());
     }
+
     let genres = match library.get_artist(artist_id)? {
         Some(artist) => normalize_genres(&artist.genres),
         None => Vec::new(),
     };
     cache.insert(artist_id.to_string(), genres.clone());
+
     Ok(genres)
 }
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use std::{fs, path::PathBuf};
+
     use common::{artist_identity_id, Artist};
     use library::LibraryRoot;
-    use std::{fs, path::PathBuf};
+
+    use super::*;
 
     struct Fixture(PathBuf);
 
@@ -321,10 +317,7 @@ mod tests {
 
     #[test]
     fn verified_joint_album_artist_is_in_playback_downloads_and_custom_shuffle() {
-        let fixture = Fixture(std::env::temp_dir().join(format!(
-            "phonolite-verified-artist-shuffle-{}",
-            uuid::Uuid::new_v4()
-        )));
+        let fixture = Fixture(std::env::temp_dir().join(format!("phonolite-verified-artist-shuffle-{}", uuid::Uuid::new_v4())));
         let music = fixture.0.join("music");
         let album_dir = music.join("Main/Shared");
         fs::create_dir_all(&album_dir).unwrap();
@@ -333,11 +326,8 @@ mod tests {
         for name in ["First.mp3", "Second.mp3"] {
             fs::write(album_dir.join(name), b"catalog scope fixture").unwrap();
         }
-        let (library, _) = Library::load_or_scan(
-            vec![LibraryRoot::new(String::new(), music)],
-            fixture.0.join("library.redb"),
-        )
-        .unwrap();
+
+        let (library, _) = Library::load_or_scan(vec![LibraryRoot::new(String::new(), music)], fixture.0.join("library.redb")).unwrap();
         let album = library.list_albums(None, 1, 0).unwrap().0.remove(0);
         let primary = library.get_artist(&album.artist_id).unwrap().unwrap();
         let joint = Artist {
@@ -348,79 +338,30 @@ mod tests {
             logo_ref: None,
             banner_ref: None,
         };
-        library
-            .merge_album_artists(&album.id, &[primary, joint.clone()])
-            .unwrap();
+        library.merge_album_artists(&album.id, &[primary, joint.clone()]).unwrap();
         assert!(!library
             .album_credits(&album.id)
             .unwrap()
             .credits
             .iter()
             .any(|credit| credit.artist_id == joint.id));
-        let expected: HashSet<_> = library
-            .get_album_tracks(&album.id)
-            .unwrap()
-            .into_iter()
-            .map(|track| track.id)
-            .collect();
+        let expected: HashSet<_> = library.get_album_tracks(&album.id).unwrap().into_iter().map(|track| track.id).collect();
         assert_eq!(expected.len(), 2);
         let queue = artist_tracks(&library, &joint.id).unwrap();
-        assert_eq!(
-            queue
-                .into_iter()
-                .map(|track| track.id)
-                .collect::<HashSet<_>>(),
-            expected
-        );
+        assert_eq!(queue.into_iter().map(|track| track.id).collect::<HashSet<_>>(), expected);
         let downloads = artist_album_tracks(&library, &joint.id).unwrap();
-        assert_eq!(
-            downloads
-                .into_iter()
-                .map(|track| track.id)
-                .collect::<HashSet<_>>(),
-            expected
-        );
-        let custom = build_shuffle_queue(
-            &library,
-            ShuffleMode::Custom,
-            None,
-            None,
-            &[joint.id],
-            &[],
-            &HashSet::new(),
-        )
-        .unwrap();
-        assert_eq!(
-            custom
-                .into_iter()
-                .map(|track| track.id)
-                .collect::<HashSet<_>>(),
-            expected
-        );
-        let jazz = build_shuffle_queue(
-            &library,
-            ShuffleMode::Custom,
-            None,
-            None,
-            &[],
-            &[" jazz ".into()],
-            &HashSet::new(),
-        )
-        .unwrap();
-        assert_eq!(
-            jazz.into_iter()
-                .map(|track| track.id)
-                .collect::<HashSet<_>>(),
-            expected
-        );
+        assert_eq!(downloads.into_iter().map(|track| track.id).collect::<HashSet<_>>(), expected);
+        let custom = build_shuffle_queue(&library, ShuffleMode::Custom, None, None, &[joint.id], &[], &HashSet::new()).unwrap();
+        assert_eq!(custom.into_iter().map(|track| track.id).collect::<HashSet<_>>(), expected);
+        let jazz = build_shuffle_queue(&library, ShuffleMode::Custom, None, None, &[], &[" jazz ".into()], &HashSet::new()).unwrap();
+        assert_eq!(jazz.into_iter().map(|track| track.id).collect::<HashSet<_>>(), expected);
     }
 
     fn write_flac(path: &std::path::Path, tags: &[(&str, &str)]) {
         fs::create_dir_all(path.parent().unwrap()).unwrap();
         let mut stream = [0u8; 34];
         stream[..4].copy_from_slice(&[0x10, 0, 0x10, 0]);
-        stream[10..18]
-            .copy_from_slice(&((44_100_u64 << 44) | (1 << 41) | (15 << 36) | 44_100).to_be_bytes());
+        stream[10..18].copy_from_slice(&((44_100_u64 << 44) | (1 << 41) | (15 << 36) | 44_100).to_be_bytes());
         let mut comments = Vec::new();
         comments.extend_from_slice(&4_u32.to_le_bytes());
         comments.extend_from_slice(b"test");
@@ -430,6 +371,7 @@ mod tests {
             comments.extend_from_slice(&(entry.len() as u32).to_le_bytes());
             comments.extend_from_slice(entry.as_bytes());
         }
+
         let mut bytes = b"fLaC".to_vec();
         bytes.extend_from_slice(&[0, 0, 0, 34]);
         bytes.extend_from_slice(&stream);
@@ -441,10 +383,7 @@ mod tests {
 
     #[test]
     fn custom_genres_use_song_billing_without_supporting_role_metadata() {
-        let fixture = Fixture(std::env::temp_dir().join(format!(
-            "phonolite-guest-genre-shuffle-{}",
-            uuid::Uuid::new_v4()
-        )));
+        let fixture = Fixture(std::env::temp_dir().join(format!("phonolite-guest-genre-shuffle-{}", uuid::Uuid::new_v4())));
         let music = fixture.0.join("music");
         for (name, artist, composer) in [
             ("Guest Song", "Main feat. Guest", ""),
@@ -462,47 +401,20 @@ mod tests {
                 ],
             );
         }
-        let (library, _) = Library::load_or_scan(
-            vec![LibraryRoot::new(String::new(), music)],
-            fixture.0.join("library.redb"),
-        )
-        .unwrap();
+
+        let (library, _) = Library::load_or_scan(vec![LibraryRoot::new(String::new(), music)], fixture.0.join("library.redb")).unwrap();
         for artist in ["Guest", "Composer"] {
             library
-                .update_artist_enrichment(
-                    &artist_identity_id(artist),
-                    None,
-                    &["Jazz".into()],
-                    None,
-                    None,
-                    false,
-                )
+                .update_artist_enrichment(&artist_identity_id(artist), None, &["Jazz".into()], None, None, false)
                 .unwrap();
         }
-        let jazz = build_shuffle_queue(
-            &library,
-            ShuffleMode::Custom,
-            None,
-            None,
-            &[],
-            &["Jazz".into()],
-            &HashSet::new(),
-        )
-        .unwrap();
+
+        let jazz = build_shuffle_queue(&library, ShuffleMode::Custom, None, None, &[], &["Jazz".into()], &HashSet::new()).unwrap();
         assert_eq!(
-            jazz.iter()
-                .map(|track| track.title.as_str())
-                .collect::<HashSet<_>>(),
+            jazz.iter().map(|track| track.title.as_str()).collect::<HashSet<_>>(),
             HashSet::from(["Guest Song"])
         );
-        assert!(library
-            .get_artist(&artist_identity_id("Main"))
-            .unwrap()
-            .unwrap()
-            .genres
-            .is_empty());
-        assert!(library.list_albums(None, 1, 0).unwrap().0[0]
-            .genres
-            .is_empty());
+        assert!(library.get_artist(&artist_identity_id("Main")).unwrap().unwrap().genres.is_empty());
+        assert!(library.list_albums(None, 1, 0).unwrap().0[0].genres.is_empty());
     }
 }

@@ -4,6 +4,7 @@ use std::time::SystemTime;
 
 use axum::http::StatusCode;
 use axum::Json;
+use library::{Library, LibraryStats, ScanProgress};
 use parking_lot::RwLock;
 use redb::Database;
 use reqwest::Client;
@@ -19,7 +20,6 @@ use crate::metadata_progress::{MetadataPhase, MetadataProgress, MetadataWork};
 use crate::stats_store::StatsStore;
 use crate::stream_cache::StreamCache;
 use crate::user_data::UserDataStore;
-use library::{Library, LibraryStats, ScanProgress};
 
 #[derive(Clone)]
 pub struct AppState {
@@ -132,17 +132,6 @@ pub struct ShuffleQuery {
 pub struct SearchQuery {
     pub query: String,
     pub limit: Option<usize>,
-}
-
-#[derive(Serialize)]
-pub struct SearchResult {
-    pub kind: String,
-    pub id: String,
-    pub title: String,
-    pub subtitle: Option<String>,
-    pub score: u32,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub album_id: Option<String>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -274,13 +263,6 @@ pub struct MusicRootForm {
 #[derive(Deserialize)]
 pub struct MusicRootUpdateForm {
     pub path: String,
-}
-
-#[derive(Deserialize)]
-pub struct MetadataTestForm {
-    pub provider: String,
-    pub api_key: Option<String>,
-    pub user_agent: Option<String>,
 }
 
 #[derive(Deserialize)]

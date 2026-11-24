@@ -1,6 +1,7 @@
 //! Live Phonolite client transports, separate from persistent login tokens and
 //! console authentication. A client is online only while a transport is open
 //! and it has been heard from recently.
+
 use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -33,6 +34,7 @@ impl SessionPresence {
         });
         session.connections += 1;
         session.last_seen = Instant::now();
+
         SessionConnection {
             presence: self.clone(),
             digest,
@@ -115,12 +117,7 @@ mod tests {
     fn silent_connections_time_out_and_incoming_activity_restores_presence() {
         let presence = SessionPresence::default();
         let connection = presence.connect("device".into());
-        presence
-            .sessions
-            .lock()
-            .get_mut("device")
-            .unwrap()
-            .last_seen = Instant::now() - HEARTBEAT_TIMEOUT;
+        presence.sessions.lock().get_mut("device").unwrap().last_seen = Instant::now() - HEARTBEAT_TIMEOUT;
         assert!(presence.active_sessions().is_empty());
         connection.touch();
         assert_eq!(presence.active_sessions(), ["device"]);

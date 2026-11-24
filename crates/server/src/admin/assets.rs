@@ -18,18 +18,19 @@ async fn asset_response(assets: &WebAssets, file: &str) -> Response {
     if file.contains('\\') || file.split('/').any(|part| matches!(part, "" | "." | "..")) {
         return json_error_response(StatusCode::FORBIDDEN, "forbidden");
     }
+
     let Some(asset) = assets.get(&format!("static/{file}")) else {
         return json_error_response(StatusCode::NOT_FOUND, "asset not found");
     };
+
     let data = match asset.bytes().await {
         Ok(data) => data,
         Err(_) => return json_error_response(StatusCode::NOT_FOUND, "asset not found"),
     };
+
     let mime = asset_content_type(file);
     let mut response = Response::new(Body::from(data));
-    response
-        .headers_mut()
-        .insert(header::CONTENT_TYPE, HeaderValue::from_static(mime));
+    response.headers_mut().insert(header::CONTENT_TYPE, HeaderValue::from_static(mime));
     response
 }
 
@@ -57,11 +58,12 @@ fn asset_content_type(file: &str) -> &'static str {
 
 #[cfg(test)]
 mod tests {
-    use super::{asset_content_type, asset_response, WebAssets};
     use axum::{
         body::to_bytes,
         http::{header, StatusCode},
     };
+
+    use super::{asset_content_type, asset_response, WebAssets};
 
     #[tokio::test]
     async fn serves_bundled_console_files_without_a_web_directory() {
@@ -76,9 +78,7 @@ mod tests {
             let response = asset_response(&assets, file).await;
             assert_eq!(response.status(), StatusCode::OK, "{file}");
             assert_eq!(response.headers()[header::CONTENT_TYPE], mime, "{file}");
-            let body = to_bytes(response.into_body(), 2 * 1024 * 1024)
-                .await
-                .unwrap();
+            let body = to_bytes(response.into_body(), 2 * 1024 * 1024).await.unwrap();
             assert!(!body.is_empty(), "{file}");
             if file.ends_with(".png") {
                 assert!(body.starts_with(b"\x89PNG\r\n\x1a\n"));
@@ -90,12 +90,9 @@ mod tests {
     async fn missing_assets_and_template_traversal_are_rejected() {
         let assets = WebAssets::default();
         for file in ["js/missing.js", "templates/login.html", "config.yaml"] {
-            assert_eq!(
-                asset_response(&assets, file).await.status(),
-                StatusCode::NOT_FOUND,
-                "{file}"
-            );
+            assert_eq!(asset_response(&assets, file).await.status(), StatusCode::NOT_FOUND, "{file}");
         }
+
         for file in [
             "../templates/login.html",
             "/js/app.js",
@@ -103,11 +100,7 @@ mod tests {
             "js\\app.js",
             "js/./app.js",
         ] {
-            assert_eq!(
-                asset_response(&assets, file).await.status(),
-                StatusCode::FORBIDDEN,
-                "{file}"
-            );
+            assert_eq!(asset_response(&assets, file).await.status(), StatusCode::FORBIDDEN, "{file}");
         }
     }
 

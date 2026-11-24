@@ -14,9 +14,11 @@ pub(crate) fn title_candidates(title: &str) -> Vec<String> {
     let mut release_titles = Vec::new();
     let mut current = title.trim().to_string();
     add_candidate(&mut candidates, &current);
+
     if current.is_empty() {
         return candidates;
     }
+
     release_titles.push(current.clone());
 
     while let Some(stripped) = strip_trailing_release_qualifier(&current) {
@@ -27,6 +29,7 @@ pub(crate) fn title_candidates(title: &str) -> Vec<String> {
             release_titles.push(current.clone());
         }
     }
+
     add_candidate(&mut candidates, &current);
     if release_titles.last() != Some(&current) {
         release_titles.push(current.clone());
@@ -36,6 +39,7 @@ pub(crate) fn title_candidates(title: &str) -> Vec<String> {
     for value in &release_titles {
         add_candidate(&mut candidates, &space_letter_digit_boundaries(value));
     }
+
     let base = strip_release_qualifiers(title);
     if let Some(unwrapped) = unwrap_whole_title(&base) {
         add_candidate(&mut candidates, unwrapped);
@@ -43,6 +47,7 @@ pub(crate) fn title_candidates(title: &str) -> Vec<String> {
         // [untitled] is one example of a provider title convention; no name-specific alias.
         add_candidate(&mut candidates, &format!("[{base}]"));
     }
+
     add_candidate(&mut candidates, &compact_separator_spacing(&base));
     add_candidate(&mut candidates, &ampersands_to_and(&base));
     add_candidate(&mut candidates, &and_to_ampersands(&base));
@@ -55,6 +60,7 @@ pub(crate) fn strip_release_qualifiers(title: &str) -> String {
     while let Some(stripped) = strip_trailing_release_qualifier(&current) {
         current = stripped;
     }
+
     current
 }
 
@@ -68,6 +74,7 @@ pub(crate) fn strip_trailing_release_qualifier(title: &str) -> Option<String> {
         if is_release_qualifier(qualifier) {
             return nonempty_prefix(&trimmed[..start]);
         }
+
         return None;
     }
 
@@ -113,6 +120,7 @@ pub(crate) fn artist_name_variants(name: &str) -> Vec<String> {
         add_candidate(&mut candidates, &ampersands_to_and(value));
         add_candidate(&mut candidates, &and_to_ampersands(value));
     }
+
     candidates
 }
 
@@ -121,11 +129,9 @@ fn add_candidate(candidates: &mut Vec<String>, value: &str) {
     if trimmed.is_empty() || candidates.len() == MAX_CANDIDATES {
         return;
     }
+
     let key = trimmed.to_lowercase();
-    if !candidates
-        .iter()
-        .any(|existing| existing.to_lowercase() == key)
-    {
+    if !candidates.iter().any(|existing| existing.to_lowercase() == key) {
         candidates.push(trimmed.to_string());
     }
 }
@@ -139,6 +145,7 @@ fn trailing_bracket_start(value: &str) -> Option<usize> {
     if !matches!(value.chars().last()?, ')' | ']') {
         return None;
     }
+
     let mut expected_openers = Vec::new();
     for (index, ch) in value.char_indices().rev() {
         match ch {
@@ -148,6 +155,7 @@ fn trailing_bracket_start(value: &str) -> Option<usize> {
                 if expected_openers.pop()? != ch {
                     return None;
                 }
+
                 if expected_openers.is_empty() {
                     return Some(index);
                 }
@@ -155,6 +163,7 @@ fn trailing_bracket_start(value: &str) -> Option<usize> {
             _ => {}
         }
     }
+
     None
 }
 
@@ -162,6 +171,7 @@ fn unwrap_whole_title(value: &str) -> Option<&str> {
     if trailing_bracket_start(value)? != 0 {
         return None;
     }
+
     let start = value.chars().next()?.len_utf8();
     let end = value.len() - value.chars().last()?.len_utf8();
     let inner = value[start..end].trim();
@@ -169,11 +179,7 @@ fn unwrap_whole_title(value: &str) -> Option<&str> {
 }
 
 fn is_release_qualifier(value: &str) -> bool {
-    let normalized: String = value
-        .nfkd()
-        .filter(|ch| !is_combining_mark(*ch))
-        .flat_map(char::to_lowercase)
-        .collect();
+    let normalized: String = value.nfkd().filter(|ch| !is_combining_mark(*ch)).flat_map(char::to_lowercase).collect();
     let words = words_only(&normalized);
     let words: Vec<_> = words.split_whitespace().collect();
     let has_release_marker = words.iter().any(|word| {
@@ -181,12 +187,9 @@ fn is_release_qualifier(value: &str) -> bool {
             *word,
             "explicit" | "remaster" | "remastered" | "deluxe" | "edition" | "anniversary" | "hires"
         )
-    }) || words.windows(2).any(|pair| {
-        matches!(
-            pair,
-            ["hi", "res"] | ["high", "res"] | ["high", "resolution"]
-        )
-    });
+    }) || words
+        .windows(2)
+        .any(|pair| matches!(pair, ["hi", "res"] | ["high", "res"] | ["high", "resolution"]));
     has_release_marker
         && words.iter().all(|word| {
             matches!(
@@ -218,9 +221,9 @@ fn numeric_label(value: &str) -> bool {
     !value.is_empty()
         && (value.chars().all(|ch| ch.is_ascii_digit())
             || ["st", "nd", "rd", "th"].into_iter().any(|suffix| {
-                value.strip_suffix(suffix).is_some_and(|number| {
-                    !number.is_empty() && number.chars().all(|ch| ch.is_ascii_digit())
-                })
+                value
+                    .strip_suffix(suffix)
+                    .is_some_and(|number| !number.is_empty() && number.chars().all(|ch| ch.is_ascii_digit()))
             }))
 }
 
@@ -228,15 +231,14 @@ fn space_letter_digit_boundaries(value: &str) -> String {
     let mut out = String::new();
     let mut previous: Option<char> = None;
     for ch in value.chars() {
-        if previous.is_some_and(|before| {
-            (before.is_alphabetic() && ch.is_ascii_digit())
-                || (before.is_ascii_digit() && ch.is_alphabetic())
-        }) {
+        if previous.is_some_and(|before| (before.is_alphabetic() && ch.is_ascii_digit()) || (before.is_ascii_digit() && ch.is_alphabetic())) {
             out.push(' ');
         }
+
         out.push(ch);
         previous = Some(ch);
     }
+
     out
 }
 
@@ -256,6 +258,7 @@ fn compact_separator_spacing(value: &str) -> String {
             while out.ends_with(char::is_whitespace) {
                 out.pop();
             }
+
             out.push(ch);
             add_space = true;
         } else if add_space && ch.is_whitespace() {
@@ -265,9 +268,11 @@ fn compact_separator_spacing(value: &str) -> String {
                 out.push(' ');
                 add_space = false;
             }
+
             out.push(ch);
         }
     }
+
     out.trim().to_string()
 }
 
@@ -275,11 +280,8 @@ fn ampersands_to_and(value: &str) -> String {
     if !value.contains('&') {
         return value.to_string();
     }
-    value
-        .replace('&', " and ")
-        .split_whitespace()
-        .collect::<Vec<_>>()
-        .join(" ")
+
+    value.replace('&', " and ").split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
 fn and_to_ampersands(value: &str) -> String {
@@ -287,15 +289,10 @@ fn and_to_ampersands(value: &str) -> String {
     if !words.iter().any(|word| word.eq_ignore_ascii_case("and")) {
         return value.to_string();
     }
+
     words
         .into_iter()
-        .map(|word| {
-            if word.eq_ignore_ascii_case("and") {
-                "&"
-            } else {
-                word
-            }
-        })
+        .map(|word| if word.eq_ignore_ascii_case("and") { "&" } else { word })
         .collect::<Vec<_>>()
         .join(" ")
 }
@@ -303,13 +300,7 @@ fn and_to_ampersands(value: &str) -> String {
 fn map_hyphens(value: &str, hyphen: char) -> String {
     value
         .chars()
-        .map(|ch| {
-            if matches!(ch, '-' | '\u{2010}' | '\u{2011}') {
-                hyphen
-            } else {
-                ch
-            }
-        })
+        .map(|ch| if matches!(ch, '-' | '\u{2010}' | '\u{2011}') { hyphen } else { ch })
         .collect()
 }
 
@@ -325,18 +316,9 @@ mod tests {
         assert!(candidates.contains(&"Unseen LP7".to_string()));
         assert!(candidates.contains(&"Unseen LP 7".to_string()));
         assert_eq!(strip_release_qualifiers(title), "Unseen LP7");
-        assert_eq!(
-            strip_release_qualifiers("New Record (Deluxe Edition) (Explicit)"),
-            "New Record"
-        );
-        assert_eq!(
-            strip_release_qualifiers("New Record — 2024 Digital Remastered"),
-            "New Record"
-        );
-        assert_eq!(
-            strip_release_qualifiers("New Record [High Resolution Version]"),
-            "New Record"
-        );
+        assert_eq!(strip_release_qualifiers("New Record (Deluxe Edition) (Explicit)"), "New Record");
+        assert_eq!(strip_release_qualifiers("New Record — 2024 Digital Remastered"), "New Record");
+        assert_eq!(strip_release_qualifiers("New Record [High Resolution Version]"), "New Record");
     }
 
     #[test]
@@ -358,19 +340,11 @@ mod tests {
             assert_eq!(strip_release_qualifiers(&title), title);
             assert!(!titles_equivalent(&title, "Synthetic Record"), "{suffix}");
         }
-        assert_eq!(
-            strip_release_qualifiers("New Record (Live) (Deluxe Edition)"),
-            "New Record (Live)"
-        );
-        assert!(!titles_equivalent(
-            "New Record - Side B (Deluxe Edition) (Explicit)",
-            "New Record"
-        ));
+
+        assert_eq!(strip_release_qualifiers("New Record (Live) (Deluxe Edition)"), "New Record (Live)");
+        assert!(!titles_equivalent("New Record - Side B (Deluxe Edition) (Explicit)", "New Record"));
         assert_eq!(strip_release_qualifiers("An Explicit"), "An Explicit");
-        assert_eq!(
-            strip_release_qualifiers("New Record (Deluxe Edition]"),
-            "New Record (Deluxe Edition]"
-        );
+        assert_eq!(strip_release_qualifiers("New Record (Deluxe Edition]"), "New Record (Deluxe Edition]");
     }
 
     #[test]
@@ -378,10 +352,7 @@ mod tests {
         assert!(titles_equivalent("Échos LP2 (Explicit)", "ECHOS LP 2"));
         assert!(titles_equivalent("Wind & Rain", "Wind and Rain"));
         assert!(titles_equivalent("[Untitled]", "Untitled (Deluxe)"));
-        assert!(titles_equivalent(
-            "Chopin : Nocturnes (1999 remastered)",
-            "Chopin: Nocturnes"
-        ));
+        assert!(titles_equivalent("Chopin : Nocturnes (1999 remastered)", "Chopin: Nocturnes"));
         assert!(!titles_equivalent("Prelude Op9", "Prelude Op90"));
         assert!(!titles_equivalent("Prelude No. 1", "Prelude No. 2"));
         assert!(!titles_equivalent("Flower Boy", "Scum Fuck Flower Boy"));
@@ -404,6 +375,7 @@ mod tests {
         for value in ["An LP2", "an lp2", "An LP 2", "[An LP2]", "An  LP2"] {
             add_candidate(&mut deduped, value);
         }
+
         assert_eq!(deduped, ["An LP2", "An LP 2", "[An LP2]", "An  LP2"]);
         let many = "Title (Explicit) (Deluxe) (Remastered) (Edition) (HiRes) (Anniversary) (Explicit) (Deluxe)";
         assert!(title_candidates(many).len() <= MAX_CANDIDATES);
@@ -418,10 +390,7 @@ mod tests {
         assert!(candidates.contains(&"Example‐Name & The Others".to_string()));
         assert!(candidates.contains(&"Example-Name and The Others".to_string()));
         assert!(candidates.len() <= MAX_CANDIDATES);
-        assert_eq!(
-            artist_name_variants("Anderson, The Players"),
-            ["Anderson, The Players"]
-        );
+        assert_eq!(artist_name_variants("Anderson, The Players"), ["Anderson, The Players"]);
         assert_eq!(
             artist_name_variants("Prince, Prince And The Revolution")[0],
             "Prince, Prince And The Revolution"
@@ -434,10 +403,7 @@ mod tests {
 
     #[test]
     fn sanitized_seventeen_album_source_fixture_replays_discovery_policy() {
-        let rows: Vec<serde_json::Value> = serde_json::from_str(include_str!(
-            "../tests/fixtures/metadata_lookup/album_title_policy.json"
-        ))
-        .unwrap();
+        let rows: Vec<serde_json::Value> = serde_json::from_str(include_str!("../tests/fixtures/metadata_lookup/album_title_policy.json")).unwrap();
         assert_eq!(rows.len(), 17);
         for row in rows {
             let title = row["local_title"].as_str().unwrap();
@@ -448,12 +414,11 @@ mod tests {
             assert!(queries.len() <= MAX_CANDIDATES, "{title}");
             for expected in row["expected_queries"].as_array().unwrap() {
                 assert!(
-                    queries
-                        .iter()
-                        .any(|value| value == expected.as_str().unwrap()),
+                    queries.iter().any(|value| value == expected.as_str().unwrap()),
                     "missing {expected} for {title}"
                 );
             }
+
             let source = row["provider_title"].as_str().unwrap();
             assert_eq!(
                 titles_equivalent(title, source),

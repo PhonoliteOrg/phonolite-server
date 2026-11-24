@@ -1,13 +1,30 @@
 //! Library metadata projections shared by API responses and offline snapshots.
 
-use std::collections::{HashMap, HashSet};
-
-use common::{genre_display_label, Album, Artist, ArtistCredit, ArtistCredits};
-use serde::{Deserialize, Serialize};
-
 #[cfg(test)]
 #[path = "library_views/batch_tests.rs"]
 mod batch_tests;
+
+use std::collections::{HashMap, HashSet};
+
+use common::{genre_display_label, Album, Artist, ArtistCredit, ArtistCredits};
+use library::{Library, LibraryError};
+use serde::{Deserialize, Serialize};
+
+#[derive(Debug, thiserror::Error)]
+pub enum LibraryViewError {
+    #[error("{0}")]
+    Library(#[from] LibraryError),
+    #[error("library error: {0}")]
+    Lookup(#[source] LibraryError),
+    #[error("album not found")]
+    AlbumNotFound,
+    #[error("track not found")]
+    TrackNotFound,
+    #[error("artist not found")]
+    ArtistNotFound,
+    #[error("artist not found: {0}")]
+    ContributorNotFound(String),
+}
 
 /// Lightweight cards deliberately omit biographies and release graphs.
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -93,25 +110,15 @@ pub struct TrackView {
     pub in_playlists: bool,
 }
 
-pub fn build_artist_view(
-    library: &::library::Library,
-    artist: Artist,
-) -> Result<ArtistView, String> {
-    build_artist_views(library, vec![artist])?
-        .pop()
-        .ok_or_else(|| "artist not found".to_string())
+pub fn build_artist_view(library: &::library::Library, artist: Artist) -> Result<ArtistView, LibraryViewError> {
+    build_artist_views(library, vec![artist])?.pop().ok_or(LibraryViewError::ArtistNotFound)
 }
 
-pub fn build_artist_views(
-    library: &::library::Library,
-    artists: Vec<Artist>,
-) -> Result<Vec<ArtistView>, String> {
-    Ok(artists
+pub fn build_artist_views(library: &::library::Library, artists: Vec<Artist>) -> Result<Vec<ArtistView>, LibraryError> {
+    artists
         .into_iter()
         .map(|artist| {
-            let releases = library
-                .artist_release_relationships(&artist.id)
-                .map_err(|err| err.to_string())?;
+            let releases = library.artist_release_relationships(&artist.id)?;
             let album_count = releases.albums.len();
             let collab_album_count = releases.collab_albums.len();
             let release_count = releases
@@ -122,8 +129,8 @@ pub fn build_artist_views(
                 .chain(releases.appears_on.iter().map(|entry| &entry.album.id))
                 .collect::<HashSet<_>>()
                 .len();
-            let (appearance_count, other_credit_count) =
-                (releases.appears_on.len(), releases.other_credits.len());
+            let (appearance_count, other_credit_count) = (releases.appears_on.len(), releases.other_credits.len());
+
             Ok(ArtistView {
                 id: artist.id,
                 name: artist.name,
@@ -138,35 +145,30 @@ pub fn build_artist_views(
                 banner_ref: artist.banner_ref,
             })
         })
-        .collect::<Result<Vec<_>, String>>()?)
+        .collect()
 }
 
-pub fn build_album_view(library: &::library::Library, album: Album) -> Result<AlbumView, String> {
-    build_album_views(library, vec![album])?
-        .pop()
-        .ok_or_else(|| "album not found".to_string())
+pub fn get_album_view(library: &Library, album_id: &str) -> Result<AlbumView, LibraryViewError> {
+    let album = library
+        .get_album(album_id)
+        .map_err(LibraryViewError::Lookup)?
+        .ok_or(LibraryViewError::AlbumNotFound)?;
+
+    build_album_view(library, album)
 }
 
-pub fn build_album_views(
-    library: &::library::Library,
-    albums: Vec<Album>,
-) -> Result<Vec<AlbumView>, String> {
-    let metadata = library
-        .album_view_metadata(&albums)
-        .map_err(|err| err.to_string())?;
+pub fn build_album_view(library: &Library, album: Album) -> Result<AlbumView, LibraryViewError> {
+    build_album_views(library, vec![album])?.pop().ok_or(LibraryViewError::AlbumNotFound)
+}
+
+pub fn build_album_views(library: &Library, albums: Vec<Album>) -> Result<Vec<AlbumView>, LibraryError> {
+    let metadata = library.album_view_metadata(&albums)?;
     debug_assert_eq!(albums.len(), metadata.credits.len());
 
     Ok(albums
         .into_iter()
         .zip(metadata.credits)
-        .map(|(album, credits)| {
-            album_view(
-                album,
-                &metadata.track_counts,
-                &metadata.artist_names,
-                credits,
-            )
-        })
+        .map(|(album, credits)| album_view(album, &metadata.track_counts, &metadata.artist_names, credits))
         .collect())
 }
 
@@ -175,10 +177,8 @@ pub fn build_track_views(
     tracks: &[common::Track],
     liked_set: &HashSet<String>,
     playlist_set: &HashSet<String>,
-) -> Result<Vec<TrackView>, String> {
-    let metadata = library
-        .track_view_metadata(tracks)
-        .map_err(|err| err.to_string())?;
+) -> Result<Vec<TrackView>, LibraryError> {
+    let metadata = library.track_view_metadata(tracks)?;
     debug_assert_eq!(tracks.len(), metadata.tracks.len());
 
     Ok(tracks
@@ -186,11 +186,8 @@ pub fn build_track_views(
         .zip(metadata.tracks)
         .map(|(track, display)| {
             let credits = display.credits;
-            let headlines = credits
-                .credits
-                .iter()
-                .filter(|credit| is_track_artist(&credit.role))
-                .collect::<Vec<_>>();
+            let headlines = credits.credits.iter().filter(|credit| is_track_artist(&credit.role)).collect::<Vec<_>>();
+
             TrackView {
                 id: track.id.clone(),
                 title: track.title.clone(),
@@ -209,14 +206,8 @@ pub fn build_track_views(
                     .cloned()
                     .unwrap_or_else(|| "Unknown Album".to_string()),
                 artist_id: track.artist_id.clone(),
-                artist_ids: headlines
-                    .iter()
-                    .map(|credit| credit.artist_id.clone())
-                    .collect(),
-                artist_names: headlines
-                    .iter()
-                    .map(|credit| credit.credited_name.clone())
-                    .collect(),
+                artist_ids: headlines.iter().map(|credit| credit.artist_id.clone()).collect(),
+                artist_names: headlines.iter().map(|credit| credit.credited_name.clone()).collect(),
                 artist_credits: credits.credits,
                 album_id: track.album_id.clone(),
                 duration_ms: track.duration_ms,
@@ -244,12 +235,7 @@ fn genre_labels(values: &[String]) -> Vec<String> {
 mod genre_display_tests {
     #[test]
     fn genre_labels_capitalize_old_metadata_without_changing_the_source() {
-        let raw = vec![
-            " acid jazz ".into(),
-            "ACID JAZZ".into(),
-            "edm".into(),
-            "r&b".into(),
-        ];
+        let raw = vec![" acid jazz ".into(), "ACID JAZZ".into(), "edm".into(), "r&b".into()];
         assert_eq!(super::genre_labels(&raw), ["Acid Jazz", "EDM", "R&B"]);
         assert_eq!(raw[0], " acid jazz ");
     }
@@ -264,12 +250,7 @@ pub fn album_artist_name(album: &Album, fallback: Option<String>) -> String {
     }
 }
 
-fn album_view(
-    album: Album,
-    track_counts: &HashMap<String, usize>,
-    artist_names: &HashMap<String, String>,
-    mut credits: ArtistCredits,
-) -> AlbumView {
+fn album_view(album: Album, track_counts: &HashMap<String, usize>, artist_names: &HashMap<String, String>, mut credits: ArtistCredits) -> AlbumView {
     let artist_name = if credits.display_name.trim().is_empty() {
         album_artist_name(&album, artist_names.get(&album.artist_id).cloned())
     } else {
@@ -285,6 +266,7 @@ fn album_view(
         {
             continue;
         }
+
         let name = artist_names
             .get(id)
             .cloned()
@@ -299,24 +281,16 @@ fn album_view(
             source: "verified_album_metadata".to_string(),
         });
     }
-    let headlines = credits
-        .credits
-        .iter()
-        .filter(|credit| credit.role == "album_artist")
-        .collect::<Vec<_>>();
+
+    let headlines = credits.credits.iter().filter(|credit| credit.role == "album_artist").collect::<Vec<_>>();
     let track_count = track_counts.get(&album.id).copied().unwrap_or(0);
+
     AlbumView {
         id: album.id,
         artist_id: album.artist_id.clone(),
-        artist_ids: headlines
-            .iter()
-            .map(|credit| credit.artist_id.clone())
-            .collect(),
+        artist_ids: headlines.iter().map(|credit| credit.artist_id.clone()).collect(),
         artist_name,
-        artist_names: headlines
-            .iter()
-            .map(|credit| credit.credited_name.clone())
-            .collect(),
+        artist_names: headlines.iter().map(|credit| credit.credited_name.clone()).collect(),
         artist_credits: credits.credits,
         title: album.title,
         year: album.year,
@@ -347,21 +321,22 @@ pub struct ArtistReleasesView {
     pub other_credits: Vec<ArtistReleaseContributionView>,
 }
 
-pub fn build_artist_releases_view(
-    library: &::library::Library,
-    artist_id: &str,
-) -> Result<ArtistReleasesView, String> {
-    let releases = library
-        .artist_release_relationships(artist_id)
-        .map_err(|err| err.to_string())?;
-    let project = |items: Vec<::library::ArtistReleaseContribution>| -> Result<Vec<ArtistReleaseContributionView>, String> {
-        items.into_iter().map(|item| Ok(ArtistReleaseContributionView {
-            album: build_album_view(library, item.album)?,
-            track_ids: item.track_ids,
-            track_titles: item.track_titles,
-            roles: item.roles,
-        })).collect()
+pub fn build_artist_releases_view(library: &Library, artist_id: &str) -> Result<ArtistReleasesView, LibraryViewError> {
+    let releases = library.artist_release_relationships(artist_id)?;
+    let project = |items: Vec<::library::ArtistReleaseContribution>| {
+        items
+            .into_iter()
+            .map(|item| {
+                Ok(ArtistReleaseContributionView {
+                    album: build_album_view(library, item.album)?,
+                    track_ids: item.track_ids,
+                    track_titles: item.track_titles,
+                    roles: item.roles,
+                })
+            })
+            .collect::<Result<Vec<_>, LibraryViewError>>()
     };
+
     Ok(ArtistReleasesView {
         albums: build_album_views(library, releases.albums)?,
         collab_albums: project(releases.collab_albums)?,
@@ -372,14 +347,17 @@ pub fn build_artist_releases_view(
 
 #[cfg(test)]
 mod tests {
-    use super::*;
-    use common::artist_identity_id;
     use std::{
         fs,
         path::{Path, PathBuf},
     };
 
+    use common::artist_identity_id;
+
+    use super::*;
+
     struct SampleDirectory(PathBuf);
+
     impl Drop for SampleDirectory {
         fn drop(&mut self) {
             let _ = fs::remove_dir_all(&self.0);
@@ -391,8 +369,7 @@ mod tests {
         let mut stream = [0u8; 34];
         stream[..2].copy_from_slice(&4096_u16.to_be_bytes());
         stream[2..4].copy_from_slice(&4096_u16.to_be_bytes());
-        stream[10..18]
-            .copy_from_slice(&((44_100_u64 << 44) | (1 << 41) | (15 << 36) | 44_100).to_be_bytes());
+        stream[10..18].copy_from_slice(&((44_100_u64 << 44) | (1 << 41) | (15 << 36) | 44_100).to_be_bytes());
         let mut comments = Vec::new();
         comments.extend_from_slice(&4_u32.to_le_bytes());
         comments.extend_from_slice(b"test");
@@ -402,6 +379,7 @@ mod tests {
             comments.extend_from_slice(&(entry.len() as u32).to_le_bytes());
             comments.extend_from_slice(entry.as_bytes());
         }
+
         let mut bytes = b"fLaC".to_vec();
         bytes.extend_from_slice(&[0, 0, 0, 34]);
         bytes.extend_from_slice(&stream);
@@ -432,23 +410,11 @@ mod tests {
         ]
     }
 
-    fn assert_credit_projections(
-        library: &::library::Library,
-        album_id: &str,
-        track_id: &str,
-        display: &str,
-        artist_ids: &[String],
-    ) {
+    fn assert_credit_projections(library: &::library::Library, album_id: &str, track_id: &str, display: &str, artist_ids: &[String]) {
         let album = library.get_album(album_id).unwrap().unwrap();
         let track = library.get_track(track_id).unwrap().unwrap();
         let album_view = build_album_view(library, album).unwrap();
-        let track_views = build_track_views(
-            library,
-            std::slice::from_ref(&track),
-            &HashSet::new(),
-            &HashSet::new(),
-        )
-        .unwrap();
+        let track_views = build_track_views(library, std::slice::from_ref(&track), &HashSet::new(), &HashSet::new()).unwrap();
         assert_eq!(album_view.artist_name, display);
         assert_eq!(album_view.artist_id, artist_ids[0]);
         assert_eq!(album_view.artist_ids, artist_ids);
@@ -456,83 +422,42 @@ mod tests {
         assert_eq!(track_views[0].artist_id, artist_ids[0]);
         assert_eq!(track_views[0].artist_ids, artist_ids);
 
-        let metadata = crate::offline_metadata::offline_metadata_for_track(
-            library,
-            &track,
-            &HashSet::new(),
-            &HashSet::new(),
-        )
-        .unwrap();
+        let metadata = crate::offline_metadata::offline_metadata_for_track(library, &track, &HashSet::new(), &HashSet::new()).unwrap();
         assert_eq!(metadata.album.artist_name, display);
         assert_eq!(metadata.album.artist_ids, artist_ids);
         assert_eq!(metadata.track.artist, display);
         assert_eq!(metadata.track.artist_ids, artist_ids);
         assert_eq!(metadata.artist.id, artist_ids[0]);
         assert_eq!(
-            metadata
-                .artists
-                .iter()
-                .map(|artist| artist.id.clone())
-                .collect::<HashSet<_>>(),
+            metadata.artists.iter().map(|artist| artist.id.clone()).collect::<HashSet<_>>(),
             artist_ids.iter().cloned().collect::<HashSet<_>>()
         );
     }
 
     #[test]
     fn track_and_offline_genres_use_current_enrichment_without_overwriting_tags() {
-        let workspace = SampleDirectory(std::env::temp_dir().join(format!(
-            "phonolite-genre-projection-{}",
-            uuid::Uuid::new_v4()
-        )));
+        let workspace = SampleDirectory(std::env::temp_dir().join(format!("phonolite-genre-projection-{}", uuid::Uuid::new_v4())));
         let music = workspace.0.join("music");
-        for (album, title, genre) in [
-            ("Tagged Album", "Tagged Song", Some("Rock")),
-            ("Untagged Album", "Untagged Song", None),
-        ] {
-            let mut tags = vec![
-                ("ALBUM", album),
-                ("ALBUMARTIST", "Mira Vale"),
-                ("ARTIST", "Mira Vale"),
-                ("TITLE", title),
-            ];
+        for (album, title, genre) in [("Tagged Album", "Tagged Song", Some("Rock")), ("Untagged Album", "Untagged Song", None)] {
+            let mut tags = vec![("ALBUM", album), ("ALBUMARTIST", "Mira Vale"), ("ARTIST", "Mira Vale"), ("TITLE", title)];
             if let Some(genre) = genre {
                 tags.push(("GENRE", genre));
             }
+
             write_flac(&music.join("Mira Vale").join(album).join("1.flac"), &tags);
         }
-        let library = ::library::Library::load_or_scan(
-            vec![::library::LibraryRoot::new(String::new(), music)],
-            workspace.0.join("library.redb"),
-        )
-        .unwrap()
-        .0;
+
+        let library = ::library::Library::load_or_scan(vec![::library::LibraryRoot::new(String::new(), music)], workspace.0.join("library.redb"))
+            .unwrap()
+            .0;
         let tracks = library.list_tracks(None, 10, 0).unwrap().0;
-        let tagged = tracks
-            .iter()
-            .find(|track| track.title == "Tagged Song")
-            .unwrap();
-        let untagged = tracks
-            .iter()
-            .find(|track| track.title == "Untagged Song")
-            .unwrap();
+        let tagged = tracks.iter().find(|track| track.title == "Tagged Song").unwrap();
+        let untagged = tracks.iter().find(|track| track.title == "Untagged Song").unwrap();
         assert!(untagged.genres.is_empty());
         library
-            .update_artist_enrichment(
-                &untagged.artist_id,
-                None,
-                &["Jazz".into()],
-                None,
-                None,
-                true,
-            )
+            .update_artist_enrichment(&untagged.artist_id, None, &["Jazz".into()], None, None, true)
             .unwrap();
-        let artist_fallback = build_track_views(
-            &library,
-            std::slice::from_ref(untagged),
-            &HashSet::new(),
-            &HashSet::new(),
-        )
-        .unwrap();
+        let artist_fallback = build_track_views(&library, std::slice::from_ref(untagged), &HashSet::new(), &HashSet::new()).unwrap();
         assert_eq!(artist_fallback[0].genres, ["Jazz"]);
 
         for track in &tracks {
@@ -540,55 +465,24 @@ mod tests {
                 .update_album_enrichment(&track.album_id, None, &["Electronic".into()], true)
                 .unwrap();
         }
-        let projected =
-            build_track_views(&library, &tracks, &HashSet::new(), &HashSet::new()).unwrap();
-        assert_eq!(
-            projected
-                .iter()
-                .find(|view| view.id == tagged.id)
-                .unwrap()
-                .genres,
-            ["Rock"]
-        );
-        assert_eq!(
-            projected
-                .iter()
-                .find(|view| view.id == untagged.id)
-                .unwrap()
-                .genres,
-            ["Electronic"]
-        );
+
+        let projected = build_track_views(&library, &tracks, &HashSet::new(), &HashSet::new()).unwrap();
+        assert_eq!(projected.iter().find(|view| view.id == tagged.id).unwrap().genres, ["Rock"]);
+        assert_eq!(projected.iter().find(|view| view.id == untagged.id).unwrap().genres, ["Electronic"]);
         // Enrichment stays in its own catalog record; the current projection is
         // shared by online playback and downloadable metadata snapshots.
-        assert!(library
-            .get_track(&untagged.id)
-            .unwrap()
-            .unwrap()
-            .genres
-            .is_empty());
-        let offline = crate::offline_metadata::offline_metadata_for_track(
-            &library,
-            untagged,
-            &HashSet::new(),
-            &HashSet::new(),
-        )
-        .unwrap();
+        assert!(library.get_track(&untagged.id).unwrap().unwrap().genres.is_empty());
+        let offline = crate::offline_metadata::offline_metadata_for_track(&library, untagged, &HashSet::new(), &HashSet::new()).unwrap();
         assert_eq!(offline.track.genres, ["Electronic"]);
     }
 
     #[test]
     fn listening_genres_prefer_current_release_metadata_and_preserve_song_tags() {
-        let workspace = SampleDirectory(std::env::temp_dir().join(format!(
-            "phonolite-listening-genres-{}",
-            uuid::Uuid::new_v4()
-        )));
+        let workspace = SampleDirectory(std::env::temp_dir().join(format!("phonolite-listening-genres-{}", uuid::Uuid::new_v4())));
         let music = workspace.0.join("music");
         for (file, title) in [("1.flac", "Virtual Insanity"), ("2.flac", "Cosmic Girl")] {
             write_flac(
-                &music
-                    .join("Jamiroquai")
-                    .join("Travelling Without Moving")
-                    .join(file),
+                &music.join("Jamiroquai").join("Travelling Without Moving").join(file),
                 &[
                     ("ALBUM", "Travelling Without Moving"),
                     ("ALBUMARTIST", "Jamiroquai"),
@@ -598,12 +492,10 @@ mod tests {
                 ],
             );
         }
-        let library = ::library::Library::load_or_scan(
-            vec![::library::LibraryRoot::new(String::new(), music)],
-            workspace.0.join("library.redb"),
-        )
-        .unwrap()
-        .0;
+
+        let library = ::library::Library::load_or_scan(vec![::library::LibraryRoot::new(String::new(), music)], workspace.0.join("library.redb"))
+            .unwrap()
+            .0;
         let tracks = library.list_tracks(None, 10, 0).unwrap().0;
         assert_eq!(tracks.len(), 2);
         let track = &tracks[0];
@@ -611,51 +503,28 @@ mod tests {
             .update_artist_enrichment(
                 &track.artist_id,
                 None,
-                &[
-                    "acid jazz".into(),
-                    "disco".into(),
-                    "funk".into(),
-                    "house".into(),
-                    "r&b".into(),
-                ],
+                &["acid jazz".into(), "disco".into(), "funk".into(), "house".into(), "r&b".into()],
                 None,
                 None,
                 true,
             )
             .unwrap();
         library
-            .update_album_enrichment(
-                &track.album_id,
-                None,
-                &["acid jazz".into(), "Electronic".into(), "funk".into()],
-                true,
-            )
+            .update_album_enrichment(&track.album_id, None, &["acid jazz".into(), "Electronic".into(), "funk".into()], true)
             .unwrap();
         let views = build_track_views(&library, &tracks, &HashSet::new(), &HashSet::new()).unwrap();
         for view in &views {
             assert_eq!(view.genres, ["Rock", "Pop"]);
             assert_eq!(view.listening_genres, ["Acid Jazz", "Electronic", "Funk"]);
         }
-        assert_eq!(
-            library.get_track(&track.id).unwrap().unwrap().genres,
-            ["Rock", "Pop"]
-        );
 
-        let offline = crate::offline_metadata::offline_metadata_for_track(
-            &library,
-            track,
-            &HashSet::new(),
-            &HashSet::new(),
-        )
-        .unwrap();
+        assert_eq!(library.get_track(&track.id).unwrap().unwrap().genres, ["Rock", "Pop"]);
+
+        let offline = crate::offline_metadata::offline_metadata_for_track(&library, track, &HashSet::new(), &HashSet::new()).unwrap();
         assert_eq!(offline.track.genres, ["Rock", "Pop"]);
         assert_eq!(offline.track.listening_genres, views[0].listening_genres);
-        let restored: crate::offline_metadata::OfflineTrackMetadata =
-            serde_json::from_value(serde_json::to_value(&offline).unwrap()).unwrap();
-        assert_eq!(
-            restored.track.listening_genres,
-            ["Acid Jazz", "Electronic", "Funk"]
-        );
+        let restored: crate::offline_metadata::OfflineTrackMetadata = serde_json::from_value(serde_json::to_value(&offline).unwrap()).unwrap();
+        assert_eq!(restored.track.listening_genres, ["Acid Jazz", "Electronic", "Funk"]);
 
         let mut legacy = serde_json::to_value(&views[0]).unwrap();
         legacy.as_object_mut().unwrap().remove("listening_genres");
@@ -665,23 +534,15 @@ mod tests {
 
         // Projection caches last for one response. A later metadata update must
         // be reflected on every sibling track in the next request.
-        library
-            .update_album_enrichment(&track.album_id, None, &["Soul".into()], true)
-            .unwrap();
-        let refreshed =
-            build_track_views(&library, &tracks, &HashSet::new(), &HashSet::new()).unwrap();
-        assert!(refreshed
-            .iter()
-            .all(|view| view.listening_genres == ["Soul"]));
+        library.update_album_enrichment(&track.album_id, None, &["Soul".into()], true).unwrap();
+        let refreshed = build_track_views(&library, &tracks, &HashSet::new(), &HashSet::new()).unwrap();
+        assert!(refreshed.iter().all(|view| view.listening_genres == ["Soul"]));
         assert!(refreshed.iter().all(|view| view.genres == ["Rock", "Pop"]));
     }
 
     #[test]
     fn verified_artist_display_is_normalized_in_api_and_offline_metadata() {
-        let workspace = SampleDirectory(std::env::temp_dir().join(format!(
-            "phonolite-verified-display-api-{}",
-            uuid::Uuid::new_v4()
-        )));
+        let workspace = SampleDirectory(std::env::temp_dir().join(format!("phonolite-verified-display-api-{}", uuid::Uuid::new_v4())));
         let music = workspace.0.join("music");
         write_flac(
             &music.join("Prince/Purple Rain/1.flac"),
@@ -692,12 +553,9 @@ mod tests {
                 ("TITLE", "Purple Rain"),
             ],
         );
-        let library = ::library::Library::load_or_scan(
-            vec![::library::LibraryRoot::new(String::new(), music)],
-            workspace.0.join("library.redb"),
-        )
-        .unwrap()
-        .0;
+        let library = ::library::Library::load_or_scan(vec![::library::LibraryRoot::new(String::new(), music)], workspace.0.join("library.redb"))
+            .unwrap()
+            .0;
         let album = library.list_albums(None, 10, 0).unwrap().0.remove(0);
         let track_id = library.get_album_tracks(&album.id).unwrap()[0].id.clone();
         let combined_id = artist_identity_id("Prince, Prince and the Revolution");
@@ -711,19 +569,13 @@ mod tests {
             &album.id,
             &track_id,
             "Prince and the Revolution",
-            &[
-                artist_identity_id("Prince"),
-                artist_identity_id("The Revolution"),
-            ],
+            &[artist_identity_id("Prince"), artist_identity_id("The Revolution")],
         );
     }
 
     #[test]
     fn local_structured_artist_display_is_normalized_without_remote_resolution() {
-        let workspace = SampleDirectory(std::env::temp_dir().join(format!(
-            "phonolite-local-display-api-{}",
-            uuid::Uuid::new_v4()
-        )));
+        let workspace = SampleDirectory(std::env::temp_dir().join(format!("phonolite-local-display-api-{}", uuid::Uuid::new_v4())));
         let music = workspace.0.join("music");
         write_flac(
             &music.join("Prince/Unmatched Edition/1.flac"),
@@ -738,12 +590,9 @@ mod tests {
                 ("TITLE", "A Local Track"),
             ],
         );
-        let library = ::library::Library::load_or_scan(
-            vec![::library::LibraryRoot::new(String::new(), music)],
-            workspace.0.join("library.redb"),
-        )
-        .unwrap()
-        .0;
+        let library = ::library::Library::load_or_scan(vec![::library::LibraryRoot::new(String::new(), music)], workspace.0.join("library.redb"))
+            .unwrap()
+            .0;
         let album = library.list_albums(None, 10, 0).unwrap().0.remove(0);
         let track_id = library.get_album_tracks(&album.id).unwrap()[0].id.clone();
         assert!(library
@@ -755,19 +604,13 @@ mod tests {
             &album.id,
             &track_id,
             "Prince and the Revolution",
-            &[
-                artist_identity_id("Prince"),
-                artist_identity_id("The Revolution"),
-            ],
+            &[artist_identity_id("Prince"), artist_identity_id("The Revolution")],
         );
     }
 
     #[test]
     fn explicit_single_artist_identity_keeps_punctuation_in_api_and_offline_metadata() {
-        let workspace = SampleDirectory(std::env::temp_dir().join(format!(
-            "phonolite-explicit-display-api-{}",
-            uuid::Uuid::new_v4()
-        )));
+        let workspace = SampleDirectory(std::env::temp_dir().join(format!("phonolite-explicit-display-api-{}", uuid::Uuid::new_v4())));
         let music = workspace.0.join("music");
         let artist = "Prince, Prince and the Revolution";
         write_flac(
@@ -781,32 +624,20 @@ mod tests {
                 ("TITLE", "A Local Track"),
             ],
         );
-        let library = ::library::Library::load_or_scan(
-            vec![::library::LibraryRoot::new(String::new(), music)],
-            workspace.0.join("library.redb"),
-        )
-        .unwrap()
-        .0;
+        let library = ::library::Library::load_or_scan(vec![::library::LibraryRoot::new(String::new(), music)], workspace.0.join("library.redb"))
+            .unwrap()
+            .0;
         let album = library.list_albums(None, 10, 0).unwrap().0.remove(0);
         let track_id = library.get_album_tracks(&album.id).unwrap()[0].id.clone();
         assert!(!library
             .resolve_album_display_credit(&album.id, &prince_revolution_provider_credits())
             .unwrap());
-        assert_credit_projections(
-            &library,
-            &album.id,
-            &track_id,
-            artist,
-            &[artist_identity_id(artist)],
-        );
+        assert_credit_projections(&library, &album.id, &track_id, artist, &[artist_identity_id(artist)]);
     }
 
     #[test]
     fn verified_joint_artist_is_retained_in_album_and_offline_metadata() {
-        let workspace = SampleDirectory(std::env::temp_dir().join(format!(
-            "phonolite-verified-credit-{}",
-            uuid::Uuid::new_v4()
-        )));
+        let workspace = SampleDirectory(std::env::temp_dir().join(format!("phonolite-verified-credit-{}", uuid::Uuid::new_v4())));
         let music = workspace.0.join("music");
         write_flac(
             &music.join("Mira Vale/Shared Horizon/1.flac"),
@@ -817,16 +648,10 @@ mod tests {
                 ("TITLE", "Horizon"),
             ],
         );
-        let library = ::library::Library::load_or_scan(
-            vec![::library::LibraryRoot::new(String::new(), music)],
-            workspace.0.join("library.redb"),
-        )
-        .unwrap()
-        .0;
-        let primary = library
-            .get_artist(&artist_identity_id("Mira Vale"))
+        let library = ::library::Library::load_or_scan(vec![::library::LibraryRoot::new(String::new(), music)], workspace.0.join("library.redb"))
             .unwrap()
-            .unwrap();
+            .0;
+        let primary = library.get_artist(&artist_identity_id("Mira Vale")).unwrap().unwrap();
         let joint = Artist {
             id: artist_identity_id("Theo Ellis"),
             name: "Theo Ellis".to_string(),
@@ -836,31 +661,18 @@ mod tests {
             banner_ref: None,
         };
         let album = library.list_albums(None, 10, 0).unwrap().0.remove(0);
-        assert!(library
-            .merge_album_artists(&album.id, &[primary.clone(), joint.clone()])
-            .unwrap());
+        assert!(library.merge_album_artists(&album.id, &[primary.clone(), joint.clone()]).unwrap());
         let updated = library.get_album(&album.id).unwrap().unwrap();
         let view = build_album_view(&library, updated).unwrap();
         assert_eq!(view.artist_ids, [primary.id.clone(), joint.id.clone()]);
         assert_eq!(view.artist_name, "Mira Vale");
-        assert!(view.artist_credits.iter().any(|credit| {
-            credit.artist_id == joint.id
-                && credit.role == "album_artist"
-                && credit.source == "verified_album_metadata"
-        }));
-        let track = library.list_tracks(None, 10, 0).unwrap().0.remove(0);
-        let metadata = crate::offline_metadata::offline_metadata_for_track(
-            &library,
-            &track,
-            &HashSet::new(),
-            &HashSet::new(),
-        )
-        .unwrap();
-        let contributor = metadata
-            .artists
+        assert!(view
+            .artist_credits
             .iter()
-            .find(|artist| artist.id == joint.id)
-            .unwrap();
+            .any(|credit| { credit.artist_id == joint.id && credit.role == "album_artist" && credit.source == "verified_album_metadata" }));
+        let track = library.list_tracks(None, 10, 0).unwrap().0.remove(0);
+        let metadata = crate::offline_metadata::offline_metadata_for_track(&library, &track, &HashSet::new(), &HashSet::new()).unwrap();
+        let contributor = metadata.artists.iter().find(|artist| artist.id == joint.id).unwrap();
         assert_eq!(contributor.summary, joint.summary);
         assert_eq!(contributor.logo_ref, joint.logo_ref);
         assert_eq!(contributor.album_count, 0);
@@ -871,9 +683,7 @@ mod tests {
 
     #[test]
     fn artist_profiles_and_playback_keep_guest_scope_and_shared_album_identity() {
-        let workspace = SampleDirectory(
-            std::env::temp_dir().join(format!("phonolite-credit-api-{}", uuid::Uuid::new_v4())),
-        );
+        let workspace = SampleDirectory(std::env::temp_dir().join(format!("phonolite-credit-api-{}", uuid::Uuid::new_v4())));
         let music = workspace.0.join("music");
         write_flac(
             &music.join("Mira Vale/Night Windows/1.flac"),
@@ -924,12 +734,9 @@ mod tests {
                 ("COMPOSER", "Guest Composer"),
             ],
         );
-        let library = ::library::Library::load_or_scan(
-            vec![::library::LibraryRoot::new(String::new(), music)],
-            workspace.0.join("library.redb"),
-        )
-        .unwrap()
-        .0;
+        let library = ::library::Library::load_or_scan(vec![::library::LibraryRoot::new(String::new(), music)], workspace.0.join("library.redb"))
+            .unwrap()
+            .0;
         let mira = artist_identity_id("Mira Vale");
         let theo = artist_identity_id("Theo Ellis");
         let composer = artist_identity_id("Guest Composer");
@@ -946,134 +753,79 @@ mod tests {
         let joint = &joint.album;
         assert_eq!(joint.artist_ids, [mira.clone(), theo.clone()]);
         assert_eq!(joint.artist_name, "Mira Vale & Theo Ellis");
-        assert!(mira_releases
-            .collab_albums
-            .iter()
-            .any(|entry| entry.album.id == joint.id));
+        assert!(mira_releases.collab_albums.iter().any(|entry| entry.album.id == joint.id));
         assert_eq!(theo_releases.appears_on.len(), 1);
         let appearance = &theo_releases.appears_on[0];
         assert_eq!(appearance.album.title, "Riverlight");
         assert_eq!(appearance.album.artist_ids, [mira.clone()]);
         assert_eq!(appearance.track_titles, ["Paper Moon"]);
         assert_eq!(appearance.roles, ["featured_artist"]);
-        let track = library
-            .get_track(&appearance.track_ids[0])
-            .unwrap()
-            .unwrap();
-        let offline = crate::offline_metadata::offline_metadata_for_track(
-            &library,
-            &track,
-            &HashSet::new(),
-            &HashSet::new(),
-        )
-        .unwrap();
+        let track = library.get_track(&appearance.track_ids[0]).unwrap().unwrap();
+        let offline = crate::offline_metadata::offline_metadata_for_track(&library, &track, &HashSet::new(), &HashSet::new()).unwrap();
         assert!(!offline.artists.iter().any(|artist| artist.id == composer));
         assert!(offline
             .track
             .artist_credits
             .iter()
             .any(|credit| credit.artist_id == composer && credit.role == "composer"));
-        let views =
-            build_track_views(&library, &[track], &HashSet::new(), &HashSet::new()).unwrap();
+        let views = build_track_views(&library, &[track], &HashSet::new(), &HashSet::new()).unwrap();
         assert_eq!(views[0].artist, "Mira Vale feat. Theo Ellis");
         assert_eq!(views[0].artist_ids, [mira, theo.clone()]);
         assert!(views[0]
             .artist_credits
             .iter()
             .any(|credit| credit.artist_id == composer && credit.role == "composer"));
-        let default_artists = library
-            .list_artists_for_browse(None, 60, 0, false)
-            .unwrap()
-            .0;
+        let default_artists = library.list_artists_for_browse(None, 60, 0, false).unwrap().0;
         assert!(!default_artists.iter().any(|artist| artist.id == composer));
         assert!(library
             .list_artists_for_browse(Some("Guest Composer"), 60, 0, false)
             .unwrap()
             .0
             .is_empty());
-        let searched = library
-            .list_artists_for_browse(Some("Guest Composer"), 60, 0, true)
-            .unwrap()
-            .0;
+        let searched = library.list_artists_for_browse(Some("Guest Composer"), 60, 0, true).unwrap().0;
         assert_eq!(searched.len(), 1);
         let composer_view = build_artist_view(&library, searched[0].clone()).unwrap();
         assert_eq!(composer_view.album_count, 0);
         assert_eq!(composer_view.other_credit_count, 1);
         assert_eq!(composer_view.collab_album_count, 0);
         assert_eq!(composer_view.release_count, Some(0));
-        assert_eq!(
-            serde_json::to_value(&composer_view).unwrap()["release_count"],
-            0
-        );
-        let theo_view =
-            build_artist_views(&library, vec![library.get_artist(&theo).unwrap().unwrap()])
-                .unwrap()
-                .pop()
-                .unwrap();
+        assert_eq!(serde_json::to_value(&composer_view).unwrap()["release_count"], 0);
+        let theo_view = build_artist_views(&library, vec![library.get_artist(&theo).unwrap().unwrap()])
+            .unwrap()
+            .pop()
+            .unwrap();
         assert_eq!(theo_view.album_count, 0);
         assert_eq!(theo_view.collab_album_count, 1);
         assert_eq!(theo_view.appearance_count, 1);
         assert_eq!(theo_view.release_count, Some(2));
         let browse_views = build_artist_views(&library, default_artists).unwrap();
-        assert!(browse_views
-            .iter()
-            .all(|artist| artist.release_count.unwrap() > 0));
-        let mira_view = browse_views
-            .iter()
-            .find(|artist| artist.id == artist_identity_id("Mira Vale"))
-            .unwrap();
+        assert!(browse_views.iter().all(|artist| artist.release_count.unwrap() > 0));
+        let mira_view = browse_views.iter().find(|artist| artist.id == artist_identity_id("Mira Vale")).unwrap();
         assert_eq!(mira_view.album_count, 1);
         assert_eq!(mira_view.release_count, Some(2));
         let queue = crate::shuffle::artist_tracks(&library, &theo).unwrap();
-        let titles = queue
-            .iter()
-            .map(|track| track.title.as_str())
-            .collect::<HashSet<_>>();
-        assert_eq!(
-            titles,
-            HashSet::from(["Stillwater", "Mira's Interlude", "Paper Moon"])
-        );
+        let titles = queue.iter().map(|track| track.title.as_str()).collect::<HashSet<_>>();
+        assert_eq!(titles, HashSet::from(["Stillwater", "Mira's Interlude", "Paper Moon"]));
         let downloads = crate::shuffle::artist_album_tracks(&library, &theo).unwrap();
         assert_eq!(
-            downloads
-                .iter()
-                .map(|track| track.title.as_str())
-                .collect::<HashSet<_>>(),
+            downloads.iter().map(|track| track.title.as_str()).collect::<HashSet<_>>(),
             HashSet::from(["Stillwater", "Mira's Interlude"])
         );
-        let custom = crate::shuffle::build_shuffle_queue(
-            &library,
-            crate::shuffle::ShuffleMode::Custom,
-            None,
-            None,
-            &[theo],
-            &[],
-            &HashSet::new(),
-        )
-        .unwrap();
+        let custom =
+            crate::shuffle::build_shuffle_queue(&library, crate::shuffle::ShuffleMode::Custom, None, None, &[theo], &[], &HashSet::new()).unwrap();
         assert_eq!(custom.len(), 3);
 
         let metadata = crate::offline_metadata::offline_metadata_for_track(
             &library,
-            &library
-                .get_track(&appearance.track_ids[0])
-                .unwrap()
-                .unwrap(),
+            &library.get_track(&appearance.track_ids[0]).unwrap().unwrap(),
             &HashSet::new(),
             &HashSet::new(),
         )
         .unwrap();
         assert_eq!(metadata.schema_version, 6);
         assert_eq!(
-            metadata
-                .artists
-                .iter()
-                .map(|artist| artist.id.clone())
-                .collect::<HashSet<_>>(),
-            HashSet::from([
-                artist_identity_id("Mira Vale"),
-                artist_identity_id("Theo Ellis"),
-            ])
+            metadata.artists.iter().map(|artist| artist.id.clone()).collect::<HashSet<_>>(),
+            HashSet::from([artist_identity_id("Mira Vale"), artist_identity_id("Theo Ellis"),])
         );
     }
 }

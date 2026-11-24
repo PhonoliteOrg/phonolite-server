@@ -1,59 +1,61 @@
 //! Pure validation of the main settings form; persistence belongs to the handler.
+
 use crate::config::{parse_admin_bind_addr, validate_ports, ServerConfig};
 use crate::state::SettingsForm;
 
-pub(super) fn validate_settings(
-    form: &SettingsForm,
-    current: &ServerConfig,
-) -> Result<ServerConfig, String> {
+pub(super) fn validate_settings(form: &SettingsForm, current: &ServerConfig) -> Result<ServerConfig, String> {
     let index_path = form.index_path.trim();
     if index_path.is_empty() {
         return Err("index_path is required".to_string());
     }
+
     let metadata_path = form.metadata_path.trim();
     if metadata_path.is_empty() {
         return Err("metadata_path is required".to_string());
     }
+
     let log_dir = form.log_dir.trim();
     if log_dir.is_empty() {
         return Err("log_dir is required".to_string());
     }
+
     let port = match form.port.trim().parse::<u16>() {
         Ok(value) if value > 0 => value,
         _ => return Err("port must be a valid number".to_string()),
     };
+
     let admin_port = match form.admin_port.trim().parse::<u16>() {
         Ok(value) if value > 0 => value,
         _ => return Err("admin_port must be a valid number between 1 and 65535".to_string()),
     };
+
     let quic_port = match form.quic_port.trim().parse::<u16>() {
         Ok(value) if value > 0 => value,
         _ => return Err("quic_port must be a valid number".to_string()),
     };
+
     validate_ports(port, admin_port, quic_port).map_err(str::to_owned)?;
     let admin_bind_addr = parse_admin_bind_addr(&form.admin_bind_addr).map_err(str::to_owned)?;
     let watch_debounce_secs = match form.watch_debounce_secs.trim().parse::<u64>() {
         Ok(value) if value > 0 => value,
         _ => return Err("watch_debounce_secs must be a positive number".to_string()),
     };
+
     let session_ttl_secs = match form.session_ttl_secs.trim().parse::<u64>() {
         Ok(value) if value > 0 => value,
         _ => return Err("session_ttl_secs must be a positive number".to_string()),
     };
-    let external_min_interval_secs = match form
-        .external_metadata_min_interval_secs
-        .trim()
-        .parse::<u64>()
-    {
+
+    let external_min_interval_secs = match form.external_metadata_min_interval_secs.trim().parse::<u64>() {
         Ok(value) if value > 0 => value,
-        _ => {
-            return Err("external_metadata_min_interval_secs must be a positive number".to_string())
-        }
+        _ => return Err("external_metadata_min_interval_secs must be a positive number".to_string()),
     };
+
     let external_timeout_secs = match form.external_metadata_timeout_secs.trim().parse::<u64>() {
         Ok(value) if value > 0 => value,
         _ => return Err("external_metadata_timeout_secs must be a positive number".to_string()),
     };
+
     let external_scan_limit = match form.external_metadata_scan_limit.trim().parse::<usize>() {
         Ok(value) => value,
         _ => return Err("external_metadata_scan_limit must be a number".to_string()),
@@ -76,10 +78,7 @@ pub(super) fn validate_settings(
     config.external_metadata_timeout_secs = external_timeout_secs;
     config.external_metadata_scan_limit = external_scan_limit;
     config.external_metadata_on_tag_error = form.external_metadata_on_tag_error.is_some();
-    let sources_enabled = config
-        .external_metadata_sources
-        .iter()
-        .any(|source| source.enabled);
+    let sources_enabled = config.external_metadata_sources.iter().any(|source| source.enabled);
     config.external_metadata_enabled = sources_enabled;
     config.external_metadata_enrich_on_scan = sources_enabled;
 
@@ -120,20 +119,11 @@ mod validation_tests {
         let mut form = form();
         form.index_path.clear();
         form.port = "0".into();
-        assert_eq!(
-            validate_settings(&form, &current).unwrap_err(),
-            "index_path is required"
-        );
+        assert_eq!(validate_settings(&form, &current).unwrap_err(), "index_path is required");
         form.index_path = "index".into();
-        assert_eq!(
-            validate_settings(&form, &current).unwrap_err(),
-            "port must be a valid number"
-        );
+        assert_eq!(validate_settings(&form, &current).unwrap_err(), "port must be a valid number");
         form.port = "3001".into();
-        assert_eq!(
-            validate_settings(&form, &current).unwrap_err(),
-            "quic_port must be different from port"
-        );
+        assert_eq!(validate_settings(&form, &current).unwrap_err(), "quic_port must be different from port");
         form.port = "65535".into();
         assert!(validate_settings(&form, &current).is_ok());
         form.external_metadata_timeout_secs = "0".into();
@@ -150,12 +140,10 @@ mod validation_tests {
             stream_cache_enabled: false,
             ..ServerConfig::default()
         };
-        current
-            .external_metadata_sources
-            .push(MetadataSourceConfig {
-                enabled: true,
-                ..MetadataSourceConfig::default()
-            });
+        current.external_metadata_sources.push(MetadataSourceConfig {
+            enabled: true,
+            ..MetadataSourceConfig::default()
+        });
         let config = validate_settings(&form(), &current).unwrap();
         assert_eq!(config.index_path, "catalog.redb");
         assert_eq!(config.bind_addr, current.bind_addr);
@@ -164,10 +152,7 @@ mod validation_tests {
         assert!(!config.stats_collection_enabled);
         assert!(config.external_metadata_enabled && config.external_metadata_enrich_on_scan);
         assert_eq!(config.external_metadata_scan_limit, 0);
-        assert!(
-            current.watch_music,
-            "validation must not mutate current settings"
-        );
+        assert!(current.watch_music, "validation must not mutate current settings");
         current.external_metadata_sources[0].enabled = false;
         let mut form = form();
         form.external_metadata_enabled = Some("on".into());
@@ -188,11 +173,9 @@ mod validation_tests {
                 "{value}"
             );
         }
+
         form.admin_port = form.port.clone();
-        assert_eq!(
-            validate_settings(&form, &current).unwrap_err(),
-            "port must be different from admin_port"
-        );
+        assert_eq!(validate_settings(&form, &current).unwrap_err(), "port must be different from admin_port");
     }
 
     #[test]
@@ -210,10 +193,8 @@ mod validation_tests {
             let restored: ServerConfig = serde_yaml::from_str(&encoded).unwrap();
             assert_eq!(restored.admin_port, updated.admin_port);
         }
-        assert_eq!(
-            current.admin_port, 3002,
-            "saving must not mutate active settings"
-        );
+
+        assert_eq!(current.admin_port, 3002, "saving must not mutate active settings");
     }
 
     #[test]
@@ -224,30 +205,10 @@ mod validation_tests {
                 ..ServerConfig::default()
             };
             for (port, admin_port, quic_port, message) in [
-                (
-                    "3000",
-                    "3000",
-                    "3001",
-                    "port must be different from admin_port",
-                ),
-                (
-                    "3000",
-                    "3002",
-                    "3000",
-                    "quic_port must be different from port",
-                ),
-                (
-                    "3000",
-                    "3001",
-                    "3001",
-                    "quic_port must be different from admin_port",
-                ),
-                (
-                    "3000",
-                    "3000",
-                    "3000",
-                    "quic_port must be different from port",
-                ),
+                ("3000", "3000", "3001", "port must be different from admin_port"),
+                ("3000", "3002", "3000", "quic_port must be different from port"),
+                ("3000", "3001", "3001", "quic_port must be different from admin_port"),
+                ("3000", "3000", "3000", "quic_port must be different from port"),
             ] {
                 let mut form = form();
                 form.port = port.into();
@@ -263,19 +224,13 @@ mod validation_tests {
         let current = ServerConfig::default();
         let original_bind = current.admin_bind_addr.clone();
         let mut form = form();
-        for address in [
-            "127.0.0.1",
-            "192.168.1.10",
-            " 0.0.0.0 ",
-            "::1",
-            "::",
-            "fd00::10",
-        ] {
+        for address in ["127.0.0.1", "192.168.1.10", " 0.0.0.0 ", "::1", "::", "fd00::10"] {
             form.admin_bind_addr = address.into();
             let updated = validate_settings(&form, &current).unwrap();
             assert_eq!(updated.admin_bind_addr, address.trim());
             assert_eq!(current.admin_bind_addr, original_bind);
         }
+
         form.admin_bind_addr = "192.168.1.10:3002".into();
         assert_eq!(
             validate_settings(&form, &current).unwrap_err(),

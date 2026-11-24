@@ -1,4 +1,5 @@
 //! On-demand server CPU (including workers), main-process memory and live playback.
+
 use axum::{
     extract::State,
     http::{HeaderMap, StatusCode},
@@ -6,9 +7,7 @@ use axum::{
     Json,
 };
 
-use super::presentation::{
-    apply_template, html_error, load_template, render_admin_response, PageLayout,
-};
+use super::presentation::{apply_template, html_error, load_template, render_admin_response, PageLayout};
 use super::{admin_user_from_headers, is_admin};
 use crate::http::{json_error_response, redirect_to};
 use crate::process_metrics::{CpuStatus, Snapshot};
@@ -22,12 +21,10 @@ fn authorize(state: &AppState, headers: &HeaderMap, json: bool) -> Result<(), Re
             html_error(state, status, message)
         }
     };
-    let has_admin = state.auth.has_admin().map_err(|err| {
-        error(
-            StatusCode::INTERNAL_SERVER_ERROR,
-            format!("auth error: {err}"),
-        )
-    })?;
+    let has_admin = state
+        .auth
+        .has_admin()
+        .map_err(|err| error(StatusCode::INTERNAL_SERVER_ERROR, format!("auth error: {err}")))?;
     if !has_admin {
         return Err(if json {
             error(StatusCode::UNAUTHORIZED, "admin setup required".into())
@@ -35,22 +32,12 @@ fn authorize(state: &AppState, headers: &HeaderMap, json: bool) -> Result<(), Re
             redirect_to("/setup")
         });
     }
-    let user = admin_user_from_headers(state, headers).map_err(|err| {
-        error(
-            StatusCode::INTERNAL_SERVER_ERROR,
-            format!("auth error: {err}"),
-        )
-    })?;
+
+    let user = admin_user_from_headers(state, headers).map_err(|err| error(StatusCode::INTERNAL_SERVER_ERROR, format!("auth error: {err}")))?;
     match user {
         Some(user) if is_admin(&user) => Ok(()),
-        Some(_) => Err(error(
-            StatusCode::FORBIDDEN,
-            "administrator required".into(),
-        )),
-        None if json => Err(error(
-            StatusCode::UNAUTHORIZED,
-            "sign in as an administrator".into(),
-        )),
+        Some(_) => Err(error(StatusCode::FORBIDDEN, "administrator required".into())),
+        None if json => Err(error(StatusCode::UNAUTHORIZED, "sign in as an administrator".into())),
         None => Err(redirect_to("/login")),
     }
 }
@@ -69,6 +56,7 @@ pub async fn data(State(state): State<AppState>, headers: HeaderMap) -> Response
     if let Err(response) = authorize(&state, &headers, true) {
         return response;
     }
+
     match snapshot(&state).await {
         Ok(snapshot) => Json(snapshot).into_response(),
         Err(message) => json_error_response(StatusCode::SERVICE_UNAVAILABLE, message),
@@ -79,14 +67,17 @@ pub async fn page(State(state): State<AppState>, headers: HeaderMap) -> Response
     if let Err(response) = authorize(&state, &headers, false) {
         return response;
     }
+
     let template = match load_template(&state, "templates/performance.html") {
         Ok(template) => template,
         Err(err) => return html_error(&state, StatusCode::INTERNAL_SERVER_ERROR, err),
     };
+
     let snapshot = match snapshot(&state).await {
         Ok(snapshot) => snapshot,
         Err(message) => return html_error(&state, StatusCode::SERVICE_UNAVAILABLE, message),
     };
+
     let current = snapshot.history.last();
     let cpu_percent = current.and_then(|sample| sample.cpu_percent);
     let cpu_status = current.map_or(CpuStatus::Unavailable, |sample| sample.cpu_status);
@@ -104,29 +95,18 @@ pub async fn page(State(state): State<AppState>, headers: HeaderMap) -> Response
             ("uptime", format_uptime(snapshot.uptime_secs)),
             ("logical_cpus", snapshot.logical_cpus.to_string()),
             ("active_streams", snapshot.active_streams.to_string()),
-            (
-                "sent_value",
-                format_rate(current.and_then(|sample| sample.sent_bytes_per_sec)),
-            ),
-            (
-                "received_value",
-                format_rate(current.and_then(|sample| sample.received_bytes_per_sec)),
-            ),
+            ("sent_value", format_rate(current.and_then(|sample| sample.sent_bytes_per_sec))),
+            ("received_value", format_rate(current.and_then(|sample| sample.received_bytes_per_sec))),
         ],
     );
-    render_admin_response(
-        &state,
-        StatusCode::OK,
-        "Performance",
-        &body,
-        PageLayout::standard(),
-    )
+    render_admin_response(&state, StatusCode::OK, "Performance", &body, PageLayout::standard())
 }
 
 fn format_cpu(percent: Option<f64>, logical_cpus: usize, status: CpuStatus) -> String {
     if logical_cpus == 0 {
         return "Unavailable".into();
     }
+
     match (status, percent) {
         (CpuStatus::Available, Some(value)) if value.is_finite() && value >= 0.0 => {
             format!("{:.1}%", value / logical_cpus as f64)
@@ -163,6 +143,7 @@ mod tests {
     #[test]
     fn cpu_display_uses_total_capacity_and_explicit_measurement_status() {
         use CpuStatus::{Available, Measuring, Unavailable};
+
         assert_eq!(format_cpu(Some(100.2), 4, Available), "25.1%");
         assert_eq!(format_cpu(Some(400.0), 4, Available), "100.0%");
         assert_eq!(format_cpu(Some(0.0), 4, Available), "0.0%");

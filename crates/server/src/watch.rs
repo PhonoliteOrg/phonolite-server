@@ -8,9 +8,7 @@ use std::sync::{
 use std::time::Duration;
 
 use library::Library;
-use notify::{
-    Config as NotifyConfig, Event, EventKind, RecommendedWatcher, RecursiveMode, Watcher,
-};
+use notify::{Config as NotifyConfig, Event, EventKind, RecommendedWatcher, RecursiveMode, Watcher};
 use serde::{Deserialize, Serialize};
 use tokio::io::{AsyncBufRead, AsyncBufReadExt, AsyncWriteExt};
 use tokio::sync::mpsc::{Receiver, Sender};
@@ -71,12 +69,9 @@ pub fn configure_watcher(state: &AppState, library: &Library) {
     if state.shutdown.is_cancelled() {
         return;
     }
+
     let config = state.config.read().clone();
-    let roots: Vec<PathBuf> = library
-        .roots()
-        .iter()
-        .map(|root| root.path.clone())
-        .collect();
+    let roots: Vec<PathBuf> = library.roots().iter().map(|root| root.path.clone()).collect();
     if !config.watch_music || roots.is_empty() {
         clear_watcher(state);
         return;
@@ -88,9 +83,11 @@ pub fn configure_watcher(state: &AppState, library: &Library) {
     };
     let previous = {
         let mut slot = state.watcher.write();
+
         if state.shutdown.is_cancelled() {
             return;
         }
+
         slot.replace(handle)
     };
     drop(previous);
@@ -112,29 +109,22 @@ pub fn configure_watcher(state: &AppState, library: &Library) {
     });
     let state = state.clone();
     let library = library.clone();
-    state
-        .shutdown
-        .clone()
-        .spawn_named("watcher-events", async move {
-            watch_loop(state, library, receiver, debounce).await;
-        });
+    state.shutdown.clone().spawn_named("watcher-events", async move {
+        watch_loop(state, library, receiver, debounce).await;
+    });
 }
 
-async fn supervise_watcher(
-    roots: Vec<PathBuf>,
-    events: Sender<Change>,
-    cancellation: CancellationToken,
-    shutdown: Shutdown,
-) -> Result<(), String> {
+async fn supervise_watcher(roots: Vec<PathBuf>, events: Sender<Change>, cancellation: CancellationToken, shutdown: Shutdown) -> Result<(), String> {
     if shutdown.is_cancelled() || cancellation.is_cancelled() {
         return Ok(());
     }
+
     let Some(operation) = shutdown.track_operation("watcher-child") else {
         return Ok(());
     };
+
     operation.stage("starting");
-    let mut command =
-        std::process::Command::new(std::env::current_exe().map_err(|e| e.to_string())?);
+    let mut command = std::process::Command::new(std::env::current_exe().map_err(|e| e.to_string())?);
     command
         .arg(WORKER_ARGUMENT)
         .stdin(Stdio::piped())
@@ -143,22 +133,14 @@ async fn supervise_watcher(
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt;
+
         command.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
     }
-    let mut child = crate::process_metrics::worker_cpu::TrackedChild::new(
-        command
-            .spawn()
-            .map_err(|e| format!("start watcher worker: {e}"))?,
-    );
-    let stdin = child
-        .stdin
-        .take()
-        .ok_or("watcher worker stdin unavailable")?;
+
+    let mut child = crate::process_metrics::worker_cpu::TrackedChild::new(command.spawn().map_err(|e| format!("start watcher worker: {e}"))?);
+    let stdin = child.stdin.take().ok_or("watcher worker stdin unavailable")?;
     let stdin = tokio::process::ChildStdin::from_std(stdin).map_err(|e| e.to_string())?;
-    let stdout = child
-        .stdout
-        .take()
-        .ok_or("watcher worker stdout unavailable")?;
+    let stdout = child.stdout.take().ok_or("watcher worker stdout unavailable")?;
     let stdout = tokio::process::ChildStdout::from_std(stdout).map_err(|e| e.to_string())?;
     let result = {
         operation.stage("registering-roots");
@@ -174,6 +156,7 @@ async fn supervise_watcher(
         Ok(Err(error)) => return Err(format!("reap watcher worker: {error}")),
         Err(_) => return Err("watcher worker did not reap within one second".into()),
     }
+
     result
 }
 
@@ -201,6 +184,7 @@ async fn watcher_protocol(
     if request.len() > MAX_MESSAGE_BYTES {
         return Err("watch roots exceed worker request limit".into());
     }
+
     request.push(b'\n');
     stdin.write_all(&request).await.map_err(|e| e.to_string())?;
     // This pipe also proves the parent's lifetime to the child. Keep it open
@@ -242,10 +226,7 @@ async fn watcher_protocol(
 
 /// Keep a partially read line in caller-owned memory: cancellation of this
 /// future by the protocol tick cannot lose bytes or bypass its memory bound.
-async fn read_message<R: AsyncBufRead + Unpin>(
-    reader: &mut R,
-    buffer: &mut Vec<u8>,
-) -> Result<Option<WorkerMessage>, String> {
+async fn read_message<R: AsyncBufRead + Unpin>(reader: &mut R, buffer: &mut Vec<u8>) -> Result<Option<WorkerMessage>, String> {
     loop {
         let available = reader.fill_buf().await.map_err(|e| e.to_string())?;
         if available.is_empty() {
@@ -255,16 +236,18 @@ async fn read_message<R: AsyncBufRead + Unpin>(
                 Err("truncated watcher message".into())
             };
         }
+
         let newline = available.iter().position(|byte| *byte == b'\n');
         let count = newline.map_or(available.len(), |offset| offset + 1);
         if buffer.len().saturating_add(count) > MAX_MESSAGE_BYTES {
             return Err("watcher message exceeds limit".into());
         }
+
         buffer.extend_from_slice(&available[..count]);
         reader.consume(count);
+
         if newline.is_some() {
-            let result =
-                serde_json::from_slice(buffer).map_err(|e| format!("invalid watcher message: {e}"));
+            let result = serde_json::from_slice(buffer).map_err(|e| format!("invalid watcher message: {e}"));
             buffer.clear();
             return result.map(Some);
         }
@@ -277,6 +260,7 @@ pub(crate) fn dispatch_if_worker() -> Option<Result<(), String>> {
     if arguments.get(1).is_none_or(|arg| arg != WORKER_ARGUMENT) {
         return None;
     }
+
     Some(if arguments.len() == 2 {
         watch_worker()
     } else {
@@ -291,14 +275,15 @@ fn watch_worker() -> Result<(), String> {
         .take((MAX_MESSAGE_BYTES + 1) as u64)
         .read_line(&mut input)
         .map_err(|e| e.to_string())?;
+
     if input.len() > MAX_MESSAGE_BYTES || !input.ends_with('\n') {
         return Err("invalid watcher worker request".into());
     }
+
     let roots: Vec<PathBuf> = serde_json::from_str(&input).map_err(|e| e.to_string())?;
     // Only this database-free child mode may exit from the watchdog. It also
     // covers a registration stuck inside notify when its parent disappears.
-    let _parent = parent_watchdog(std::io::stdin(), || std::process::exit(0))
-        .map_err(|e| format!("watcher parent watchdog: {e}"))?;
+    let _parent = parent_watchdog(std::io::stdin(), || std::process::exit(0)).map_err(|e| format!("watcher parent watchdog: {e}"))?;
     let (sender, receiver) = std::sync::mpsc::sync_channel(EVENT_CAPACITY);
     let overflow = Arc::new(AtomicBool::new(false));
     let callback_overflow = overflow.clone();
@@ -327,11 +312,13 @@ fn watch_worker() -> Result<(), String> {
             return Ok(());
         }
     }
+
     write_message(&mut output, &WorkerMessage::Ready)?;
     loop {
         if overflow.swap(false, Ordering::AcqRel) {
             write_message(&mut output, &WorkerMessage::Change(Change::full_scan()))?;
         }
+
         match receiver.recv_timeout(Duration::from_millis(100)) {
             Ok(change) => write_message(&mut output, &WorkerMessage::Change(change))?,
             Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {}
@@ -340,24 +327,20 @@ fn watch_worker() -> Result<(), String> {
     }
 }
 
-fn parent_watchdog(
-    mut input: impl Read + Send + 'static,
-    on_closed: impl FnOnce() + Send + 'static,
-) -> std::io::Result<std::thread::JoinHandle<()>> {
-    std::thread::Builder::new()
-        .name("watch-parent-lifetime".into())
-        .spawn(move || {
-            let mut bytes = [0; 256];
-            loop {
-                match input.read(&mut bytes) {
-                    Ok(0) => break,
-                    Ok(_) => {}
-                    Err(error) if error.kind() == std::io::ErrorKind::Interrupted => {}
-                    Err(_) => break,
-                }
+fn parent_watchdog(mut input: impl Read + Send + 'static, on_closed: impl FnOnce() + Send + 'static) -> std::io::Result<std::thread::JoinHandle<()>> {
+    std::thread::Builder::new().name("watch-parent-lifetime".into()).spawn(move || {
+        let mut bytes = [0; 256];
+        loop {
+            match input.read(&mut bytes) {
+                Ok(0) => break,
+                Ok(_) => {}
+                Err(error) if error.kind() == std::io::ErrorKind::Interrupted => {}
+                Err(_) => break,
             }
-            on_closed();
-        })
+        }
+
+        on_closed();
+    })
 }
 
 fn write_message(output: &mut impl Write, message: &WorkerMessage) -> Result<(), String> {
@@ -365,6 +348,7 @@ fn write_message(output: &mut impl Write, message: &WorkerMessage) -> Result<(),
     if bytes.len() > MAX_MESSAGE_BYTES {
         return Err("watcher event exceeds limit".into());
     }
+
     output
         .write_all(&bytes)
         .and_then(|_| output.write_all(b"\n"))
@@ -372,12 +356,7 @@ fn write_message(output: &mut impl Write, message: &WorkerMessage) -> Result<(),
         .map_err(|e| e.to_string())
 }
 
-async fn watch_loop(
-    state: AppState,
-    library: Library,
-    mut rx: Receiver<Change>,
-    debounce: Duration,
-) {
+async fn watch_loop(state: AppState, library: Library, mut rx: Receiver<Change>, debounce: Duration) {
     loop {
         let event = match tokio::select! {
             biased;
@@ -387,6 +366,7 @@ async fn watch_loop(
             Some(event) => event,
             None => break,
         };
+
         let mut changed_paths = std::collections::HashSet::new();
         let mut full_scan = event.full_scan || event.paths.is_empty();
         changed_paths.extend(event.paths);
@@ -425,11 +405,7 @@ async fn watch_loop(
 }
 
 fn is_relevant_event(event: &Event) -> bool {
-    event.need_rescan()
-        || matches!(
-            event.kind,
-            EventKind::Create(_) | EventKind::Modify(_) | EventKind::Remove(_)
-        )
+    event.need_rescan() || matches!(event.kind, EventKind::Create(_) | EventKind::Modify(_) | EventKind::Remove(_))
 }
 
 #[cfg(test)]
@@ -437,6 +413,7 @@ mod tests {
     use super::*;
 
     struct ObserveDrop(Arc<AtomicBool>);
+
     impl Drop for ObserveDrop {
         fn drop(&mut self) {
             self.0.store(true, Ordering::Release);
@@ -463,11 +440,7 @@ mod tests {
         });
         started.await.unwrap();
         drop(owner);
-        tokio::time::timeout(Duration::from_secs(1), task)
-            .await
-            .unwrap()
-            .unwrap()
-            .unwrap();
+        tokio::time::timeout(Duration::from_secs(1), task).await.unwrap().unwrap().unwrap();
         assert!(dropped.load(Ordering::Acquire));
     }
 
@@ -478,34 +451,26 @@ mod tests {
         let bytes = serde_json::to_vec(&WorkerMessage::Change(Change::full_scan())).unwrap();
         let mut buffer = Vec::new();
         writer.write_all(&bytes[..5]).await.unwrap();
-        assert!(tokio::time::timeout(
-            Duration::from_millis(10),
-            read_message(&mut reader, &mut buffer)
-        )
-        .await
-        .is_err());
+
+        assert!(tokio::time::timeout(Duration::from_millis(10), read_message(&mut reader, &mut buffer))
+            .await
+            .is_err());
         assert_eq!(buffer, bytes[..5]);
         writer.write_all(&bytes[5..]).await.unwrap();
         writer.write_all(b"\n").await.unwrap();
+
         assert!(matches!(
             read_message(&mut reader, &mut buffer).await.unwrap(),
-            Some(WorkerMessage::Change(Change {
-                full_scan: true,
-                ..
-            }))
+            Some(WorkerMessage::Change(Change { full_scan: true, .. }))
         ));
         assert!(buffer.is_empty());
     }
 
     #[tokio::test]
     async fn worker_messages_have_a_strict_memory_bound() {
-        let mut reader =
-            tokio::io::BufReader::new(std::io::Cursor::new(vec![b'x'; MAX_MESSAGE_BYTES + 1]));
+        let mut reader = tokio::io::BufReader::new(std::io::Cursor::new(vec![b'x'; MAX_MESSAGE_BYTES + 1]));
         let mut buffer = Vec::new();
-        assert!(read_message(&mut reader, &mut buffer)
-            .await
-            .unwrap_err()
-            .contains("exceeds limit"));
+        assert!(read_message(&mut reader, &mut buffer).await.unwrap_err().contains("exceeds limit"));
         assert!(buffer.len() <= MAX_MESSAGE_BYTES);
     }
 
@@ -515,15 +480,19 @@ mod tests {
             reader: std::sync::mpsc::Receiver<()>,
             entered: Option<std::sync::mpsc::Sender<()>>,
         }
+
         impl Read for Pipe {
             fn read(&mut self, _: &mut [u8]) -> std::io::Result<usize> {
                 if let Some(entered) = self.entered.take() {
                     entered.send(()).unwrap();
                 }
+
                 let _ = self.reader.recv();
+
                 Ok(0)
             }
         }
+
         let (parent, reader) = std::sync::mpsc::channel();
         let (entered, ready) = std::sync::mpsc::channel();
         let stopped = Arc::new(AtomicBool::new(false));

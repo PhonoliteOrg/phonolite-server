@@ -1,5 +1,6 @@
 //! Private durable resume suggestions. Restoration is read-only reconciliation;
 //! a transient catalogue failure never erases a saved checkpoint.
+
 use std::{
     collections::{HashMap, HashSet},
     sync::Arc,
@@ -13,13 +14,12 @@ use axum::{
 };
 use serde::{Deserialize, Serialize};
 
-use super::views::{build_track_views, TrackView};
+use super::views::{build_track_views, view_error, TrackView};
 use crate::{
     http::json_error,
     state::{AppState, AuthContext, JsonResult},
     user_data::{
-        PlaybackCheckpoint, PlaybackDeckImport, PlaybackSnapshot, PlaybackSource,
-        PlaybackStoreError, PlaybackWrite, UserDataError, UserDataStore,
+        PlaybackCheckpoint, PlaybackDeckImport, PlaybackSnapshot, PlaybackSource, PlaybackStoreError, PlaybackWrite, UserDataError, UserDataStore,
     },
 };
 
@@ -34,10 +34,7 @@ pub struct PlaybackDeckPage {
     pub item_offsets: Vec<usize>,
 }
 
-pub async fn get(
-    State(state): State<AppState>,
-    Extension(ctx): Extension<AuthContext>,
-) -> JsonResult<PlaybackSnapshot> {
+pub async fn get(State(state): State<AppState>, Extension(ctx): Extension<AuthContext>) -> JsonResult<PlaybackSnapshot> {
     let library = super::library_or_json_error(&state)?;
     let store = state.user_data.clone();
     let user = ctx.user.id;
@@ -53,11 +50,7 @@ pub async fn get(
         .map(|cp| vec![cp.source.clone(), cp.shuffle_context.clone()])
         .unwrap_or_default();
     let custom = prepare_custom(&state, &library, &sources).await?;
-    let permit = state
-        .shuffle_sessions
-        .acquire_work_permit()
-        .await
-        .map_err(|_| unavailable())?;
+    let permit = state.shuffle_sessions.acquire_work_permit().await.map_err(|_| unavailable())?;
     tokio::task::spawn_blocking(move || {
         let _permit = permit;
         restore(&store, &library, &user, snapshot, &custom)
@@ -67,43 +60,42 @@ pub async fn get(
     .map(Json)
 }
 
-pub async fn save(
-    State(state): State<AppState>,
-    Extension(ctx): Extension<AuthContext>,
-    Json(input): Json<PlaybackWrite>,
-) -> Response {
+pub async fn save(State(state): State<AppState>, Extension(ctx): Extension<AuthContext>, Json(input): Json<PlaybackWrite>) -> Response {
     if let Err(err) = input.validate() {
         return data_error(err).into_response();
     }
+
     if state.shutdown.is_cancelled() {
         return unavailable().into_response();
     }
+
     let retry_store = state.user_data.clone();
     let retry_user = ctx.user.id.clone();
     let retry_input = input.clone();
-    match tokio::task::spawn_blocking(move || retry_store.playback_retry(&retry_user, &retry_input))
-        .await
-    {
+    match tokio::task::spawn_blocking(move || retry_store.playback_retry(&retry_user, &retry_input)).await {
         Ok(Ok(Some(snapshot))) => return Json(snapshot).into_response(),
         Ok(Ok(None)) => {}
         Ok(Err(err)) => return data_error(err).into_response(),
         Err(err) => return worker_error(err).into_response(),
     }
+
     let library = match super::library_or_json_error(&state) {
         Ok(value) => value,
         Err(err) => return err.into_response(),
     };
+
     let store = state.user_data.clone();
-    let reconciliation =
-        match prepare_update_reconciliation(&state, &library, &ctx.user.id, &input).await {
-            Ok(value) => value,
-            Err(err) => return err.into_response(),
-        };
+    let reconciliation = match prepare_update_reconciliation(&state, &library, &ctx.user.id, &input).await {
+        Ok(value) => value,
+        Err(err) => return err.into_response(),
+    };
+
     let sessions = state.shuffle_sessions.clone();
     let permit = match sessions.acquire_work_permit().await {
         Ok(permit) => permit,
         Err(_) => return unavailable().into_response(),
     };
+
     let result = state
         .shutdown
         .spawn_blocking_commit("playback_checkpoint", move || {
@@ -111,11 +103,7 @@ pub async fn save(
             let reconciled_from = if let Some((snapshot, custom)) = reconciliation {
                 let original = snapshot.checkpoint.as_ref().map(|cp| cp.track_id.clone());
                 let resolved = restore(&store, &library, &ctx.user.id, snapshot, &custom)?;
-                if resolved
-                    .checkpoint
-                    .as_ref()
-                    .is_some_and(|cp| cp.track_id == input.checkpoint.track_id)
-                {
+                if resolved.checkpoint.as_ref().is_some_and(|cp| cp.track_id == input.checkpoint.track_id) {
                     original
                 } else {
                     None
@@ -129,18 +117,14 @@ pub async fn save(
                 match store.playback_deck(&ctx.user.id, id).map_err(data_error)? {
                     Some(_) => None,
                     None => {
-                        let client = input.client_id.as_deref().ok_or_else(|| {
-                            json_error(
-                                StatusCode::BAD_REQUEST,
-                                "client_id required to persist a live shuffle",
-                            )
-                        })?;
-                        let deck =
-                            sessions
-                                .export_deck(&ctx.user.id, client, id)
-                                .map_err(|_| {
-                                    json_error(StatusCode::NOT_FOUND, "shuffle deck not found")
-                                })?;
+                        let client = input
+                            .client_id
+                            .as_deref()
+                            .ok_or_else(|| json_error(StatusCode::BAD_REQUEST, "client_id required to persist a live shuffle"))?;
+                        let deck = sessions
+                            .export_deck(&ctx.user.id, client, id)
+                            .map_err(|_| json_error(StatusCode::NOT_FOUND, "shuffle deck not found"))?;
+
                         Some(PlaybackDeckImport {
                             id: id.clone(),
                             source: PlaybackSource {
@@ -156,13 +140,11 @@ pub async fn save(
             } else {
                 None
             };
-            if library
-                .get_track(&input.checkpoint.track_id)
-                .map_err(|_| unavailable())?
-                .is_none()
-            {
+
+            if library.get_track(&input.checkpoint.track_id).map_err(|_| unavailable())?.is_none() {
                 return Err(json_error(StatusCode::NOT_FOUND, "track not found"));
             }
+
             // Foreign playlist IDs and missing sources have the same result. No
             // client-supplied account identity participates in this lookup.
             for source in [&input.checkpoint.source, &input.checkpoint.shuffle_context] {
@@ -172,16 +154,12 @@ pub async fn save(
                         .map_err(data_error)?
                         .is_none()
                 {
-                    return Err(json_error(
-                        StatusCode::NOT_FOUND,
-                        "playback source not found",
-                    ));
+                    return Err(json_error(StatusCode::NOT_FOUND, "playback source not found"));
                 }
             }
+
             Ok(match reconciled_from {
-                Some(original) => {
-                    store.save_reconciled_playback(&ctx.user.id, &input, import, Some(&original))
-                }
+                Some(original) => store.save_reconciled_playback(&ctx.user.id, &input, import, Some(&original)),
                 None => store.save_playback(&ctx.user.id, &input, import),
             })
         })
@@ -212,20 +190,15 @@ async fn prepare_update_reconciliation(
         .map_err(data_error)?;
     if snapshot.revision != input.expected_revision
         || snapshot.generation != input.generation
-        || snapshot
-            .checkpoint
-            .as_ref()
-            .is_none_or(|cp| cp.track_id == input.checkpoint.track_id)
+        || snapshot.checkpoint.as_ref().is_none_or(|cp| cp.track_id == input.checkpoint.track_id)
     {
         return Ok(None);
     }
 
     let checkpoint = snapshot.checkpoint.as_ref().unwrap();
-    let sources = [
-        checkpoint.source.clone(),
-        checkpoint.shuffle_context.clone(),
-    ];
+    let sources = [checkpoint.source.clone(), checkpoint.shuffle_context.clone()];
     let custom = prepare_custom(state, library, &sources).await?;
+
     Ok(Some((snapshot, custom)))
 }
 
@@ -233,20 +206,16 @@ async fn prepare_update_reconciliation(
 pub struct ClearQuery {
     pub expected_revision: u64,
 }
-pub async fn clear(
-    State(state): State<AppState>,
-    Extension(ctx): Extension<AuthContext>,
-    Query(query): Query<ClearQuery>,
-) -> Response {
+
+pub async fn clear(State(state): State<AppState>, Extension(ctx): Extension<AuthContext>, Query(query): Query<ClearQuery>) -> Response {
     if state.shutdown.is_cancelled() {
         return unavailable().into_response();
     }
+
     let store = state.user_data.clone();
     match state
         .shutdown
-        .spawn_blocking_commit("clear_playback", move || {
-            store.clear_playback(&ctx.user.id, query.expected_revision)
-        })
+        .spawn_blocking_commit("clear_playback", move || store.clear_playback(&ctx.user.id, query.expected_revision))
         .await
     {
         Ok(Ok(snapshot)) => Json(snapshot).into_response(),
@@ -260,6 +229,7 @@ pub struct DeckQuery {
     pub offset: Option<usize>,
     pub limit: Option<usize>,
 }
+
 pub async fn deck_page(
     State(state): State<AppState>,
     Extension(ctx): Extension<AuthContext>,
@@ -271,6 +241,7 @@ pub async fn deck_page(
     if !(1..=50).contains(&limit) {
         return Err(json_error(StatusCode::BAD_REQUEST, "limit must be 1 to 50"));
     }
+
     let library = super::library_or_json_error(&state)?;
     let store = state.user_data.clone();
     let deck_store = store.clone();
@@ -283,11 +254,7 @@ pub async fn deck_page(
         .ok_or_else(|| json_error(StatusCode::NOT_FOUND, "shuffle deck not found"))?;
     deck.source.validate().map_err(data_error)?;
     let custom = prepare_custom(&state, &library, &[deck.source]).await?;
-    let permit = state
-        .shuffle_sessions
-        .acquire_work_permit()
-        .await
-        .map_err(|_| unavailable())?;
+    let permit = state.shuffle_sessions.acquire_work_permit().await.map_err(|_| unavailable())?;
     tokio::task::spawn_blocking(move || {
         let _permit = permit;
         let (deck, ids) = store
@@ -306,12 +273,11 @@ pub async fn deck_page(
                 }
             }
         }
-        let (liked, playlists) = store
-            .track_membership(&ctx.user.id, &ids)
-            .map_err(data_error)?;
-        let items = build_track_views(&library, &items, &liked, &playlists)
-            .map_err(|err| json_error(StatusCode::INTERNAL_SERVER_ERROR, err))?;
+
+        let (liked, playlists) = store.track_membership(&ctx.user.id, &ids).map_err(data_error)?;
+        let items = build_track_views(&library, &items, &liked, &playlists).map_err(view_error)?;
         let next = offset.saturating_add(limit).min(deck.total);
+
         Ok(Json(PlaybackDeckPage {
             session_id: id,
             offset,
@@ -327,14 +293,12 @@ pub async fn deck_page(
 }
 
 type CustomCandidates = HashMap<String, Arc<Vec<String>>>;
+
 fn custom_key(source: &PlaybackSource) -> String {
     serde_json::to_string(source).unwrap_or_default()
 }
-async fn prepare_custom(
-    state: &AppState,
-    library: &library::Library,
-    sources: &[PlaybackSource],
-) -> Result<CustomCandidates, ApiError> {
+
+async fn prepare_custom(state: &AppState, library: &library::Library, sources: &[PlaybackSource]) -> Result<CustomCandidates, ApiError> {
     let mut out = HashMap::new();
     for source in sources.iter().filter(|source| source.kind == "custom") {
         let key = custom_key(source);
@@ -352,14 +316,17 @@ async fn prepare_custom(
             out.insert(key, ids);
         }
     }
+
     Ok(out)
 }
+
 struct Candidates {
     exists: bool,
     ids: Option<Vec<String>>,
     membership: Option<HashSet<String>>,
     sorted: Option<Arc<Vec<String>>>,
 }
+
 impl Candidates {
     fn contains(&self, id: &str) -> bool {
         self.exists
@@ -369,12 +336,12 @@ impl Candidates {
                 .as_ref()
                 .is_none_or(|ids| ids.binary_search_by(|item| item.as_str().cmp(id)).is_ok())
     }
+
     fn ordered_ids(&self) -> Option<&[String]> {
-        self.ids
-            .as_deref()
-            .or_else(|| self.sorted.as_ref().map(|ids| ids.as_slice()))
+        self.ids.as_deref().or_else(|| self.sorted.as_ref().map(|ids| ids.as_slice()))
     }
 }
+
 fn source_candidates(
     store: &UserDataStore,
     library: &library::Library,
@@ -383,10 +350,7 @@ fn source_candidates(
     custom: &CustomCandidates,
 ) -> Result<Candidates, ApiError> {
     if source.kind == "custom" {
-        let ids = custom
-            .get(&custom_key(source))
-            .ok_or_else(unavailable)?
-            .clone();
+        let ids = custom.get(&custom_key(source)).ok_or_else(unavailable)?.clone();
         return Ok(Candidates {
             exists: true,
             ids: None,
@@ -394,13 +358,11 @@ fn source_candidates(
             sorted: Some(ids),
         });
     }
+
     let ids = match source.kind.as_str() {
         "standalone" | "library" => None,
         "liked" => Some(store.list_likes(user).map_err(data_error)?),
-        "playlist" => match store
-            .get_playlist(user, source.id.as_deref().unwrap())
-            .map_err(data_error)?
-        {
+        "playlist" => match store.get_playlist(user, source.id.as_deref().unwrap()).map_err(data_error)? {
             Some(playlist) => Some(playlist.track_ids),
             None => {
                 return Ok(Candidates {
@@ -421,6 +383,7 @@ fn source_candidates(
                     sorted: None,
                 });
             }
+
             Some(
                 library
                     .get_album_tracks(id)
@@ -440,6 +403,7 @@ fn source_candidates(
                     sorted: None,
                 });
             }
+
             Some(
                 crate::shuffle::artist_tracks(library, id)
                     .map_err(|_| unavailable())?
@@ -448,14 +412,11 @@ fn source_candidates(
                     .collect(),
             )
         }
-        _ => {
-            return Err(json_error(
-                StatusCode::BAD_REQUEST,
-                "invalid playback source",
-            ))
-        }
+        _ => return Err(json_error(StatusCode::BAD_REQUEST, "invalid playback source")),
     };
+
     let membership = ids.as_ref().map(|ids| ids.iter().cloned().collect());
+
     Ok(Candidates {
         exists: true,
         ids,
@@ -465,28 +426,16 @@ fn source_candidates(
 }
 
 type ApiError = (StatusCode, Json<crate::state::ErrorResponse>);
-fn source_exists(
-    store: &UserDataStore,
-    library: &library::Library,
-    user: &str,
-    source: &PlaybackSource,
-) -> Result<bool, ApiError> {
+
+fn source_exists(store: &UserDataStore, library: &library::Library, user: &str, source: &PlaybackSource) -> Result<bool, ApiError> {
     match source.kind.as_str() {
-        "playlist" => Ok(store
-            .get_playlist(user, source.id.as_deref().unwrap())
-            .map_err(data_error)?
-            .is_some()),
-        "album" => Ok(library
-            .get_album(source.id.as_deref().unwrap())
-            .map_err(|_| unavailable())?
-            .is_some()),
-        "artist" => Ok(library
-            .get_artist(source.id.as_deref().unwrap())
-            .map_err(|_| unavailable())?
-            .is_some()),
+        "playlist" => Ok(store.get_playlist(user, source.id.as_deref().unwrap()).map_err(data_error)?.is_some()),
+        "album" => Ok(library.get_album(source.id.as_deref().unwrap()).map_err(|_| unavailable())?.is_some()),
+        "artist" => Ok(library.get_artist(source.id.as_deref().unwrap()).map_err(|_| unavailable())?.is_some()),
         _ => Ok(true),
     }
 }
+
 fn restore(
     store: &UserDataStore,
     library: &library::Library,
@@ -501,43 +450,40 @@ fn restore(
             snapshot.checkpoint = Some(PlaybackCheckpoint::standalone(id));
         }
     }
+
     let Some(mut checkpoint) = snapshot.checkpoint.take() else {
         return Ok(snapshot);
     };
+
     if checkpoint.validate().is_err() {
         snapshot.reason = Some("invalid_checkpoint".into());
         return Ok(snapshot);
     }
+
     if !source_exists(store, library, user, &checkpoint.source)? {
         snapshot.reason = Some("source_missing".into());
-        if library
-            .get_track(&checkpoint.track_id)
-            .map_err(|_| unavailable())?
-            .is_some()
-        {
+        if library.get_track(&checkpoint.track_id).map_err(|_| unavailable())?.is_some() {
             snapshot.checkpoint = Some(PlaybackCheckpoint::standalone(checkpoint.track_id));
         }
+
         return Ok(snapshot);
     }
-    if checkpoint.shuffle_mode != "off"
-        && !source_exists(store, library, user, &checkpoint.shuffle_context)?
-    {
+
+    if checkpoint.shuffle_mode != "off" && !source_exists(store, library, user, &checkpoint.shuffle_context)? {
         checkpoint.shuffle_mode = "off".into();
         checkpoint.shuffle_context = PlaybackSource::standalone();
         checkpoint.deck_id = None;
         checkpoint.cursor = 0;
         snapshot.reason = Some("shuffle_source_missing".into());
     }
+
     let effective = if checkpoint.shuffle_mode == "off" {
         &checkpoint.source
     } else {
         &checkpoint.shuffle_context
     };
     let mut candidates = source_candidates(store, library, user, effective, custom)?;
-    let current_exists = library
-        .get_track(&checkpoint.track_id)
-        .map_err(|_| unavailable())?
-        .is_some();
+    let current_exists = library.get_track(&checkpoint.track_id).map_err(|_| unavailable())?.is_some();
     let mut valid = current_exists && candidates.contains(&checkpoint.track_id);
     if let Some(id) = checkpoint.deck_id.clone() {
         if let Some(deck) = store.playback_deck(user, &id).map_err(data_error)? {
@@ -546,9 +492,8 @@ fn restore(
             let anchor = store
                 .playback_deck_ids(user, &id, checkpoint.cursor.min(deck.total), 1)
                 .map_err(data_error)?;
-            valid &= anchor
-                .as_ref()
-                .is_some_and(|(_, ids)| ids.first() == Some(&checkpoint.track_id));
+            valid &= anchor.as_ref().is_some_and(|(_, ids)| ids.first() == Some(&checkpoint.track_id));
+
             if !valid {
                 let start = checkpoint.cursor.min(deck.total);
                 // Search the suffix and then the prefix exactly once. A removed
@@ -559,14 +504,10 @@ fn restore(
                         let (_, ids) = store
                             .playback_deck_ids(user, &id, cursor, (end - cursor).min(256))
                             .map_err(data_error)?
-                            .ok_or_else(|| {
-                                json_error(StatusCode::NOT_FOUND, "shuffle deck not found")
-                            })?;
+                            .ok_or_else(|| json_error(StatusCode::NOT_FOUND, "shuffle deck not found"))?;
                         let tracks = library.tracks_by_ids(&ids).map_err(|_| unavailable())?;
                         for (index, track_id) in ids.iter().enumerate() {
-                            if candidates.contains(track_id)
-                                && tracks.iter().any(|track| &track.id == track_id)
-                            {
+                            if candidates.contains(track_id) && tracks.iter().any(|track| &track.id == track_id) {
                                 checkpoint.track_id = track_id.clone();
                                 checkpoint.cursor = cursor + index;
                                 snapshot.reason = Some("track_removed".into());
@@ -574,12 +515,15 @@ fn restore(
                                 return Ok(snapshot);
                             }
                         }
+
                         cursor += ids.len();
+
                         if ids.is_empty() {
                             break;
                         }
                     }
                 }
+
                 snapshot.reason = Some("source_empty".into());
                 return Ok(snapshot);
             }
@@ -593,6 +537,7 @@ fn restore(
             valid = current_exists && candidates.contains(&checkpoint.track_id);
         }
     }
+
     if !valid {
         if let Some(ids) = candidates.ordered_ids() {
             for chunk in ids.chunks(256) {
@@ -606,6 +551,7 @@ fn restore(
                 }
             }
         }
+
         snapshot.reason = Some(
             if candidates.ordered_ids().is_some() {
                 "source_empty"
@@ -616,15 +562,16 @@ fn restore(
         );
         return Ok(snapshot);
     }
+
     snapshot.checkpoint = Some(checkpoint);
+
     Ok(snapshot)
 }
+
 fn unavailable() -> ApiError {
-    json_error(
-        StatusCode::SERVICE_UNAVAILABLE,
-        "library temporarily unavailable",
-    )
+    json_error(StatusCode::SERVICE_UNAVAILABLE, "library temporarily unavailable")
 }
+
 fn data_error(err: UserDataError) -> ApiError {
     let status = if matches!(&err, UserDataError::Invalid(_)) {
         StatusCode::BAD_REQUEST
@@ -633,17 +580,15 @@ fn data_error(err: UserDataError) -> ApiError {
     };
     json_error(status, err.to_string())
 }
+
 fn worker_error(err: tokio::task::JoinError) -> ApiError {
     json_error(StatusCode::INTERNAL_SERVER_ERROR, err.to_string())
 }
+
 fn store_error(err: PlaybackStoreError) -> Response {
     match err {
-        PlaybackStoreError::Conflict(snapshot) => {
-            (StatusCode::CONFLICT, Json(snapshot)).into_response()
-        }
-        PlaybackStoreError::NotFound => {
-            json_error(StatusCode::NOT_FOUND, "shuffle deck not found").into_response()
-        }
+        PlaybackStoreError::Conflict(snapshot) => (StatusCode::CONFLICT, Json(snapshot)).into_response(),
+        PlaybackStoreError::NotFound => json_error(StatusCode::NOT_FOUND, "shuffle deck not found").into_response(),
         PlaybackStoreError::Data(err) => data_error(err).into_response(),
     }
 }

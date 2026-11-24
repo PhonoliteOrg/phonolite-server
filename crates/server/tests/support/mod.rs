@@ -13,8 +13,7 @@ pub fn repo_root() -> PathBuf {
 
 pub fn read_repo_file(relative: impl AsRef<Path>) -> String {
     let path = repo_root().join(relative);
-    fs::read_to_string(&path)
-        .unwrap_or_else(|err| panic!("failed to read {}: {}", path.display(), err))
+    fs::read_to_string(&path).unwrap_or_else(|err| panic!("failed to read {}: {}", path.display(), err))
 }
 
 pub fn read_repo_files(relatives: &[&str]) -> String {
@@ -26,16 +25,13 @@ pub fn read_repo_files(relatives: &[&str]) -> String {
         out.push_str(&read_repo_file(relative));
         out.push('\n');
     }
+
     out
 }
 
 pub fn assert_contains_all(haystack: &str, needles: &[&str]) {
     for needle in needles {
-        assert!(
-            haystack.contains(needle),
-            "expected to find `{}` in source text",
-            needle
-        );
+        assert!(haystack.contains(needle), "expected to find `{}` in source text", needle);
     }
 }
 
@@ -46,6 +42,7 @@ pub fn assert_contains_in_order(haystack: &str, needles: &[&str]) {
         let Some(index) = search.find(needle) else {
             panic!("expected to find `{}` after byte offset {}", needle, offset);
         };
+
         offset += index + needle.len();
     }
 }

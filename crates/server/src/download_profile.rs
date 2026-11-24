@@ -1,4 +1,5 @@
 //! Stable offline download profiles, independent of streaming quality.
+
 use serde::{Deserialize, Serialize};
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -50,6 +51,7 @@ mod tests {
             let profile: DownloadProfile = serde_json::from_value(serde_json::json!(id)).unwrap();
             assert_eq!(profile.id(), id);
         }
+
         assert!(serde_json::from_value::<DownloadProfile>(serde_json::json!("opus_999")).is_err());
         assert_eq!(DownloadProfile::default(), DownloadProfile::Original);
     }

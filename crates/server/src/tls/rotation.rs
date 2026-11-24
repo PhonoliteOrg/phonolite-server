@@ -1,15 +1,18 @@
 //! Stage a replacement identity without changing a running listener. The pending
 //! record remains until both files and session revocation succeed at startup,
 //! so interruption between replacing the two files is recoverable on restart.
-use super::{harden_file, replace_file, write_secret};
-use crate::config::{resolve_path, ServerConfig};
-use serde::{Deserialize, Serialize};
-use sha2::{Digest, Sha256};
+
 use std::{
     fs, io,
     path::{Path, PathBuf},
 };
+
+use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
 use zeroize::{Zeroize, Zeroizing};
+
+use super::{harden_file, replace_file, write_secret};
+use crate::config::{resolve_path, ServerConfig};
 
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -30,45 +33,37 @@ fn pending_path(config_path: &Path) -> PathBuf {
     PathBuf::from(path)
 }
 
-pub(crate) fn prepare_rotation(
-    config_path: &Path,
-    revoke_sessions: impl FnOnce() -> Result<(), String>,
-) -> Result<String, String> {
+pub(crate) fn prepare_rotation(config_path: &Path, revoke_sessions: impl FnOnce() -> Result<(), String>) -> Result<String, String> {
     let pending_path = pending_path(config_path);
-    let pair = rcgen::generate_simple_self_signed(vec![
-        "phonolite".into(),
-        "localhost".into(),
-        "127.0.0.1".into(),
-        "::1".into(),
-    ])
-    .map_err(|_| "Could not generate a new server identity.")?;
+    let pair = rcgen::generate_simple_self_signed(vec!["phonolite".into(), "localhost".into(), "127.0.0.1".into(), "::1".into()])
+        .map_err(|_| "Could not generate a new server identity.")?;
     let fingerprint = format!("{:x}", Sha256::digest(pair.key_pair.public_key_der()));
     let pending = PendingIdentity {
         certificate: pair.cert.pem(),
         private_key: pair.key_pair.serialize_pem(),
     };
-    let bytes = Zeroizing::new(
-        serde_json::to_vec(&pending).map_err(|_| "Could not prepare the new server identity.")?,
-    );
+    let bytes = Zeroizing::new(serde_json::to_vec(&pending).map_err(|_| "Could not prepare the new server identity.")?);
     if let Err(error) = write_secret(&pending_path, &bytes) {
         if error.kind() == io::ErrorKind::AlreadyExists {
-            return Err(
-                "A key rotation is already pending. Restart the server to finish it.".into(),
-            );
+            return Err("A key rotation is already pending. Restart the server to finish it.".into());
         }
+
         // create_new protects an existing rotation; only our incomplete file
         // can exist here after a write/permission failure.
         let _ = fs::remove_file(&pending_path);
-        return Err(
-            "Could not save the new server identity. The current keys are unchanged.".into(),
-        );
+        return Err("Could not save the new server identity. The current keys are unchanged.".into());
     }
+
     if revoke_sessions().is_err() {
         if fs::remove_file(&pending_path).is_err() {
-            return Err("New keys are staged, but sessions could not be revoked. Stop and restart the server manually to finish rotation.".into());
+            return Err("New keys are staged, but sessions could not be revoked. Stop and restart the server \
+                manually to finish rotation."
+                .into());
         }
+
         return Err("Could not revoke sessions. Key rotation was not activated.".into());
     }
+
     Ok(fingerprint)
 }
 
@@ -86,23 +81,18 @@ pub(crate) fn activate_pending_rotation(
     if metadata.len() > 64 * 1024 {
         return Err("invalid pending server identity".into());
     }
+
     harden_file(&pending_path)?;
     let bytes = Zeroizing::new(fs::read(&pending_path)?);
-    let pending: PendingIdentity = serde_json::from_slice(&bytes).map_err(|_| {
-        "invalid pending server identity; restore its pending file or remove it to cancel rotation"
-    })?;
-    let certificates =
-        rustls_pemfile::certs(&mut io::BufReader::new(pending.certificate.as_bytes()))
-            .collect::<Result<Vec<_>, _>>()?;
-    let key = rustls_pemfile::private_key(&mut io::BufReader::new(pending.private_key.as_bytes()))?
-        .ok_or("missing pending TLS key")?;
+    let pending: PendingIdentity =
+        serde_json::from_slice(&bytes).map_err(|_| "invalid pending server identity; restore its pending file or remove it to cancel rotation")?;
+    let certificates = rustls_pemfile::certs(&mut io::BufReader::new(pending.certificate.as_bytes())).collect::<Result<Vec<_>, _>>()?;
+    let key = rustls_pemfile::private_key(&mut io::BufReader::new(pending.private_key.as_bytes()))?.ok_or("missing pending TLS key")?;
     // Check that the key and certificate match before touching either live file.
-    rustls::ServerConfig::builder_with_provider(std::sync::Arc::new(
-        rustls::crypto::ring::default_provider(),
-    ))
-    .with_protocol_versions(&[&rustls::version::TLS13])?
-    .with_no_client_auth()
-    .with_single_cert(certificates, key)?;
+    rustls::ServerConfig::builder_with_provider(std::sync::Arc::new(rustls::crypto::ring::default_provider()))
+        .with_protocol_versions(&[&rustls::version::TLS13])?
+        .with_no_client_auth()
+        .with_single_cert(certificates, key)?;
     // Revoke again at startup, including sessions created while restart was pending.
     revoke_sessions()?;
     let certificate_path = resolve_path(config_path, &config.quic_cert_path);
@@ -114,7 +104,9 @@ pub(crate) fn activate_pending_rotation(
         replace_secret(&key_path, pending.private_key.as_bytes())?;
         replace_secret(&certificate_path, pending.certificate.as_bytes())?;
     }
+
     fs::remove_file(pending_path)?;
+
     Ok(true)
 }
 
@@ -124,6 +116,7 @@ fn replace_secret(path: &Path, bytes: &[u8]) -> io::Result<()> {
     if result.is_err() {
         let _ = fs::remove_file(temporary);
     }
+
     result
 }
 
@@ -132,14 +125,15 @@ mod tests {
     use super::*;
 
     struct Directory(PathBuf);
+
     impl Drop for Directory {
         fn drop(&mut self) {
             let _ = fs::remove_dir_all(&self.0);
         }
     }
+
     fn fixture() -> (ServerConfig, PathBuf, Directory) {
-        let root =
-            std::env::temp_dir().join(format!("phonolite-rotation-{}", uuid::Uuid::new_v4()));
+        let root = std::env::temp_dir().join(format!("phonolite-rotation-{}", uuid::Uuid::new_v4()));
         fs::create_dir_all(&root).unwrap();
         let path = root.join("config.yaml");
         let config = ServerConfig::default();
@@ -157,6 +151,7 @@ mod tests {
         let mut revocations = 0;
         let fingerprint = prepare_rotation(&path, || {
             revocations += 1;
+
             Ok(())
         })
         .unwrap();
@@ -172,13 +167,8 @@ mod tests {
         assert_ne!(original_cert, fs::read(&cert).unwrap());
         assert_ne!(original_key, fs::read(&key).unwrap());
         let pair = rcgen::KeyPair::from_pem(&fs::read_to_string(&key).unwrap()).unwrap();
-        assert_eq!(
-            fingerprint,
-            format!("{:x}", Sha256::digest(pair.public_key_der()))
-        );
-        assert!(
-            !activate_pending_rotation(&config, &path, || panic!("already activated")).unwrap()
-        );
+        assert_eq!(fingerprint, format!("{:x}", Sha256::digest(pair.public_key_der())));
+        assert!(!activate_pending_rotation(&config, &path, || panic!("already activated")).unwrap());
     }
 
     #[test]
@@ -197,10 +187,7 @@ mod tests {
         let key = resolve_path(&path, &config.quic_key_path);
         let original = fs::read(&key).unwrap();
         prepare_rotation(&path, || Ok(())).unwrap();
-        assert!(
-            activate_pending_rotation(&config, &path, || Err("database unavailable".into()))
-                .is_err()
-        );
+        assert!(activate_pending_rotation(&config, &path, || Err("database unavailable".into())).is_err());
         assert_eq!(original, fs::read(key).unwrap());
         assert!(pending_path(&path).exists());
         assert!(activate_pending_rotation(&config, &path, || Ok(())).unwrap());
@@ -222,11 +209,7 @@ mod tests {
         let marker = pending_path(&path);
         let pending: PendingIdentity = serde_json::from_slice(&fs::read(&marker).unwrap()).unwrap();
         // Simulate a process exit after only the private key was replaced.
-        replace_secret(
-            &resolve_path(&path, &config.quic_key_path),
-            pending.private_key.as_bytes(),
-        )
-        .unwrap();
+        replace_secret(&resolve_path(&path, &config.quic_key_path), pending.private_key.as_bytes()).unwrap();
         assert!(activate_pending_rotation(&config, &path, || Ok(())).unwrap());
         assert_eq!(
             pending.certificate,
@@ -240,11 +223,7 @@ mod tests {
         let (config, path, _directory) = fixture();
         let key = resolve_path(&path, &config.quic_key_path);
         let original = fs::read(&key).unwrap();
-        write_secret(
-            &pending_path(&path),
-            br#"{"certificate":"invalid","private_key":"secret"}"#,
-        )
-        .unwrap();
+        write_secret(&pending_path(&path), br#"{"certificate":"invalid","private_key":"secret"}"#).unwrap();
         assert!(activate_pending_rotation(&config, &path, || panic!("validate first")).is_err());
         assert_eq!(original, fs::read(key).unwrap());
         assert!(pending_path(&path).exists());

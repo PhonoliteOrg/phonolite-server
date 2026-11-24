@@ -71,44 +71,28 @@ impl MetadataEventBus {
     }
 
     pub fn emit_identity_rotation(&self) -> MetadataUpdateEvent {
-        self.emit(
-            "session_invalidated",
-            "server_keys_rotated".into(),
-            None,
-            None,
-        )
+        self.emit("session_invalidated", "server_keys_rotated".into(), None, None)
     }
 
     pub fn emit_artist(&self, artist_id: impl Into<String>) -> MetadataUpdateEvent {
         let artist_id = artist_id.into();
+
         self.emit("artist", artist_id.clone(), None, Some(artist_id))
     }
 
-    pub fn emit_album(
-        &self,
-        album_id: impl Into<String>,
-        artist_id: Option<String>,
-    ) -> MetadataUpdateEvent {
+    pub fn emit_album(&self, album_id: impl Into<String>, artist_id: Option<String>) -> MetadataUpdateEvent {
         let album_id = album_id.into();
+
         self.emit("album", album_id.clone(), Some(album_id), artist_id)
     }
 
-    pub fn emit_album_artists(
-        &self,
-        album_id: impl Into<String>,
-        artist_id: Option<String>,
-    ) -> MetadataUpdateEvent {
+    pub fn emit_album_artists(&self, album_id: impl Into<String>, artist_id: Option<String>) -> MetadataUpdateEvent {
         let album_id = album_id.into();
+
         self.emit("album_artists", album_id.clone(), Some(album_id), artist_id)
     }
 
-    fn emit(
-        &self,
-        kind: &str,
-        id: String,
-        album_id: Option<String>,
-        artist_id: Option<String>,
-    ) -> MetadataUpdateEvent {
+    fn emit(&self, kind: &str, id: String, album_id: Option<String>, artist_id: Option<String>) -> MetadataUpdateEvent {
         let event = MetadataUpdateEvent {
             revision: self.revision.fetch_add(1, Ordering::Relaxed) + 1,
             kind: kind.to_string(),
@@ -123,10 +107,7 @@ impl MetadataEventBus {
 }
 
 fn now_secs() -> u64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|value| value.as_secs())
-        .unwrap_or(0)
+    SystemTime::now().duration_since(UNIX_EPOCH).map(|value| value.as_secs()).unwrap_or(0)
 }
 
 #[cfg(test)]
@@ -161,9 +142,6 @@ mod tests {
         assert_eq!(resync.revision, event.revision);
         assert_eq!(bus.revision(), event.revision);
         assert_eq!(receiver.try_recv().unwrap(), event);
-        assert!(matches!(
-            receiver.try_recv(),
-            Err(tokio::sync::broadcast::error::TryRecvError::Empty)
-        ));
+        assert!(matches!(receiver.try_recv(), Err(tokio::sync::broadcast::error::TryRecvError::Empty)));
     }
 }

@@ -1,4 +1,5 @@
 //! Active metadata work is independent of local indexing and catalog readiness.
+
 use std::collections::BTreeMap;
 use std::sync::{
     atomic::{AtomicU64, Ordering},
@@ -60,10 +61,8 @@ impl MetadataWork {
     pub fn start(self: &Arc<Self>, phase: MetadataPhase) -> MetadataWorkHandle {
         let id = self.next_id.fetch_add(1, Ordering::Relaxed);
         self.active.write().insert(id, MetadataProgress::new(phase));
-        MetadataWorkHandle {
-            work: Arc::clone(self),
-            id,
-        }
+
+        MetadataWorkHandle { work: Arc::clone(self), id }
     }
 
     pub fn snapshot(&self) -> Option<MetadataProgress> {
@@ -79,9 +78,7 @@ pub struct MetadataWorkHandle {
 impl MetadataWorkHandle {
     pub fn set_phase(&self, phase: MetadataPhase) {
         let mut active = self.work.active.write();
-        let interactive = active
-            .get(&self.id)
-            .is_some_and(|progress| progress.interactive);
+        let interactive = active.get(&self.id).is_some_and(|progress| progress.interactive);
         let mut progress = MetadataProgress::new(phase);
         progress.interactive = interactive;
         active.insert(self.id, progress);
@@ -107,6 +104,7 @@ impl MetadataWorkHandle {
                 album: album.map(str::to_owned),
             });
         }
+
         MetadataItem(self)
     }
 }
@@ -157,16 +155,13 @@ mod tests {
         let job = work.start(MetadataPhase::Artists);
         job.set_total(3);
         let item = job.item("Artist", None);
-        assert_eq!(
-            work.snapshot().unwrap().checked,
-            0,
-            "a fetch is still running"
-        );
+        assert_eq!(work.snapshot().unwrap().checked, 0, "a fetch is still running");
         drop(item);
         for _ in 0..2 {
             let _item = job.item("Artist", None);
             continue; // Deferred and failed checks still advance work progress.
         }
+
         assert_eq!(
             work.snapshot(),
             Some(MetadataProgress {
@@ -182,16 +177,9 @@ mod tests {
         drop(other.item("Artist", Some("Album")));
         assert_eq!(work.snapshot().unwrap().checked, 1);
         drop(other);
-        assert_eq!(
-            work.snapshot().unwrap().checked,
-            3,
-            "overlapping work keeps its own counts"
-        );
+        assert_eq!(work.snapshot().unwrap().checked, 3, "overlapping work keeps its own counts");
         job.set_phase(MetadataPhase::AlbumArtists);
-        assert_eq!(
-            work.snapshot(),
-            Some(MetadataProgress::new(MetadataPhase::AlbumArtists))
-        );
+        assert_eq!(work.snapshot(), Some(MetadataProgress::new(MetadataPhase::AlbumArtists)));
     }
 
     #[test]
@@ -222,9 +210,6 @@ mod tests {
         artist_job.set_phase(MetadataPhase::Albums);
         assert_eq!(work.snapshot().unwrap().current, None);
         let _next = artist_job.item("Another artist", Some("Another album"));
-        assert_eq!(
-            work.snapshot().unwrap().current.unwrap().album.as_deref(),
-            Some("Another album")
-        );
+        assert_eq!(work.snapshot().unwrap().current.unwrap().album.as_deref(), Some("Another album"));
     }
 }

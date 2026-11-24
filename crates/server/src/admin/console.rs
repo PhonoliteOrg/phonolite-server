@@ -1,4 +1,5 @@
 //! Content negotiation for the persistent console shell.
+
 use axum::{
     extract::Request,
     http::{header, HeaderMap, HeaderValue, Method, StatusCode},
@@ -32,14 +33,14 @@ pub(crate) fn wants_console_view(headers: &HeaderMap) -> bool {
 
 pub(crate) async fn console_response(request: Request, next: Next) -> Response {
     let view = wants_console_view(request.headers());
-    let mutation_json =
-        !matches!(*request.method(), Method::GET | Method::HEAD) && wants_json(request.headers());
-    let asset = request.uri().path().starts_with("/assets/")
-        || request.uri().path().starts_with("/covers/");
+    let mutation_json = !matches!(*request.method(), Method::GET | Method::HEAD) && wants_json(request.headers());
+    let asset = request.uri().path().starts_with("/assets/") || request.uri().path().starts_with("/covers/");
     let response = next.run(request).await;
+
     if asset {
         return response;
     }
+
     negotiate_response(response, view, mutation_json)
 }
 
@@ -49,6 +50,7 @@ fn negotiate_response(mut response: Response, view: bool, mutation_json: bool) -
             response = json_response(response, serde_json::json!({ "error": error.0 }));
         }
     }
+
     if view || mutation_json {
         if response.status().is_redirection() {
             if let Some(location) = response.headers().get(header::LOCATION).cloned() {
@@ -63,25 +65,24 @@ fn negotiate_response(mut response: Response, view: bool, mutation_json: bool) -
             if let Some(page) = response.extensions_mut().remove::<ConsoleView>() {
                 // The page metadata is a typed struct of strings. Keep its
                 // fields available while exposing a useful failed-load message.
-                let mut value = serde_json::to_value(page)
-                    .expect("console views contain only serializable strings");
+                let mut value = serde_json::to_value(page).expect("console views contain only serializable strings");
                 if !response.status().is_success() {
                     if let Some(error) = response.extensions_mut().remove::<ConsoleError>() {
                         value["error"] = serde_json::Value::String(error.0);
                     }
                 }
+
                 response = json_response(response, value);
             }
         }
     }
-    response.headers_mut().insert(
-        header::CACHE_CONTROL,
-        HeaderValue::from_static("private, no-store"),
-    );
-    response.headers_mut().append(
-        header::VARY,
-        HeaderValue::from_static("X-Console-View, Accept, X-Requested-With"),
-    );
+
+    response
+        .headers_mut()
+        .insert(header::CACHE_CONTROL, HeaderValue::from_static("private, no-store"));
+    response
+        .headers_mut()
+        .append(header::VARY, HeaderValue::from_static("X-Console-View, Accept, X-Requested-With"));
     response
 }
 
@@ -89,10 +90,9 @@ fn json_response(response: Response, value: impl Serialize) -> Response {
     let (mut parts, _) = response.into_parts();
     let (json_parts, body) = Json(value).into_response().into_parts();
     parts.headers.remove(header::CONTENT_LENGTH);
-    parts.headers.insert(
-        header::CONTENT_TYPE,
-        json_parts.headers[header::CONTENT_TYPE].clone(),
-    );
+    parts
+        .headers
+        .insert(header::CONTENT_TYPE, json_parts.headers[header::CONTENT_TYPE].clone());
     Response::from_parts(parts, body)
 }
 
@@ -102,9 +102,7 @@ mod tests {
     use crate::http::{html_response, redirect_to};
 
     async fn json_body(response: Response) -> serde_json::Value {
-        let body = axum::body::to_bytes(response.into_body(), usize::MAX)
-            .await
-            .unwrap();
+        let body = axum::body::to_bytes(response.into_body(), usize::MAX).await.unwrap();
         serde_json::from_slice(&body).unwrap()
     }
 
@@ -119,17 +117,14 @@ mod tests {
             nav: String::new(),
             footer: "<footer>Phonolite</footer>".to_string(),
         });
-        response
-            .extensions_mut()
-            .insert(ConsoleError("Forbidden".to_string()));
+        response.extensions_mut().insert(ConsoleError("Forbidden".to_string()));
         let response = negotiate_response(response, true, false);
+
         assert_eq!(response.status(), StatusCode::FORBIDDEN);
         assert_eq!(response.headers()[header::CONTENT_TYPE], "application/json");
-        assert_eq!(
-            response.headers()[header::CACHE_CONTROL],
-            "private, no-store"
-        );
+        assert_eq!(response.headers()[header::CACHE_CONTROL], "private, no-store");
         let view = json_body(response).await;
+
         assert_eq!(view["page"], "error");
         assert_eq!(view["content"], "<p>Forbidden</p>");
         assert_eq!(view["nav"], "");
@@ -144,21 +139,23 @@ mod tests {
             HeaderValue::from_static("phonolite_session=; Path=/; HttpOnly; Max-Age=0"),
         );
         let response = negotiate_response(response, true, true);
+
         assert_eq!(response.status(), StatusCode::OK);
         assert!(response.headers().contains_key(header::SET_COOKIE));
         assert!(!response.headers().contains_key(header::LOCATION));
         assert_eq!(json_body(response).await["redirect"], "/login");
 
         let response = negotiate_response(redirect_to("/setup"), false, false);
+
         assert_eq!(response.status(), StatusCode::SEE_OTHER);
         assert_eq!(response.headers()[header::LOCATION], "/setup");
     }
 
     #[tokio::test]
     async fn existing_fragment_json_is_not_wrapped_as_a_page() {
-        let response =
-            Json(serde_json::json!({ "content": "tiles", "pagination": "next" })).into_response();
+        let response = Json(serde_json::json!({ "content": "tiles", "pagination": "next" })).into_response();
         let result = json_body(negotiate_response(response, true, false)).await;
+
         assert_eq!(result["pagination"], "next");
         assert!(result.get("page").is_none());
     }
@@ -166,9 +163,7 @@ mod tests {
     #[tokio::test]
     async fn mutation_errors_use_json_without_private_page_markup() {
         let mut response = html_response(StatusCode::UNAUTHORIZED, "private markup".to_string());
-        response
-            .extensions_mut()
-            .insert(ConsoleError("admin access required".to_string()));
+        response.extensions_mut().insert(ConsoleError("admin access required".to_string()));
         response.extensions_mut().insert(ConsoleView {
             title: "Error".to_string(),
             page: "error".to_string(),
@@ -178,11 +173,9 @@ mod tests {
             footer: String::new(),
         });
         let response = negotiate_response(response, true, true);
+
         assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
-        assert_eq!(
-            json_body(response).await,
-            serde_json::json!({ "error": "admin access required" })
-        );
+        assert_eq!(json_body(response).await, serde_json::json!({ "error": "admin access required" }));
     }
 
     #[test]

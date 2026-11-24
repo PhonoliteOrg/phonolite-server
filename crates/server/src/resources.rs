@@ -1,4 +1,5 @@
 //! Finite admission and startup memory budgets shared by authenticated workloads.
+
 use std::collections::HashMap;
 use std::sync::{Arc, Weak};
 use std::time::Duration;
@@ -80,9 +81,11 @@ impl ResourceLimits {
                 return Err("resource memory/disk budgets must be between 1 and 16384 MiB");
             }
         }
+
         if !(4..=4096).contains(&self.audio_cache_mib) {
             return Err("audio cache budget must be between 4 and 4096 MiB");
         }
+
         for value in [
             self.catalogue_active,
             self.catalogue_per_account,
@@ -94,6 +97,7 @@ impl ResourceLimits {
                 return Err("resource concurrency must be between 1 and 256");
             }
         }
+
         for value in [
             self.catalogue_queued,
             self.catalogue_queued_per_account,
@@ -105,17 +109,18 @@ impl ResourceLimits {
                 return Err("resource queues may not exceed 1024 entries");
             }
         }
+
         if !(1..=16384).contains(&self.catalogue_response_entries)
             || !(1..=64_000_000).contains(&self.thumbnail_max_pixels)
             || !(1..=16384).contains(&self.thumbnail_max_dimension)
         {
             return Err("catalogue cache entries or thumbnail dimensions exceed resource limits");
         }
-        if self.catalogue_per_account > self.catalogue_active
-            || self.artwork_per_account > self.artwork_active
-        {
+
+        if self.catalogue_per_account > self.catalogue_active || self.artwork_per_account > self.artwork_active {
             return Err("per-account concurrency may not exceed global concurrency");
         }
+
         Ok(())
     }
 }
@@ -134,20 +139,27 @@ impl Default for Resources {
 impl Resources {
     pub fn new(limits: &ResourceLimits) -> Self {
         Self {
-            catalogue: WorkGate::new(
-                limits.catalogue_active,
-                limits.catalogue_queued,
-                limits.catalogue_per_account,
-                limits.catalogue_queued_per_account,
-            ),
-            artwork: WorkGate::new(
-                limits.artwork_active,
-                limits.artwork_queued,
-                limits.artwork_per_account,
-                limits.artwork_queued_per_account,
-            ),
+            catalogue: WorkGate::new(GateLimits {
+                active: limits.catalogue_active,
+                queued: limits.catalogue_queued,
+                active_per_account: limits.catalogue_per_account,
+                queued_per_account: limits.catalogue_queued_per_account,
+            }),
+            artwork: WorkGate::new(GateLimits {
+                active: limits.artwork_active,
+                queued: limits.artwork_queued,
+                active_per_account: limits.artwork_per_account,
+                queued_per_account: limits.artwork_queued_per_account,
+            }),
         }
     }
+}
+
+struct GateLimits {
+    active: usize,
+    queued: usize,
+    active_per_account: usize,
+    queued_per_account: usize,
 }
 
 pub struct WorkGate {
@@ -176,11 +188,11 @@ impl WorkPermit {
     /// Slow response bodies retain admission until completion or cancellation.
     pub fn retain_response(self: Arc<Self>, response: Response) -> Response {
         use futures_util::StreamExt;
+
         let (parts, body) = response.into_parts();
-        let stream = futures_util::stream::unfold(
-            (body.into_data_stream(), self),
-            |(mut body, permit)| async move { body.next().await.map(|chunk| (chunk, (body, permit))) },
-        );
+        let stream = futures_util::stream::unfold((body.into_data_stream(), self), |(mut body, permit)| async move {
+            body.next().await.map(|chunk| (chunk, (body, permit)))
+        });
         Response::from_parts(parts, axum::body::Body::from_stream(stream))
     }
 }
@@ -199,39 +211,29 @@ impl AdmissionError {
         } else {
             StatusCode::SERVICE_UNAVAILABLE
         };
-        let mut response =
-            crate::http::json_error_response(status, "request capacity reached; retry shortly");
-        response
-            .headers_mut()
-            .insert(header::RETRY_AFTER, HeaderValue::from_static("1"));
+        let mut response = crate::http::json_error_response(status, "request capacity reached; retry shortly");
+        response.headers_mut().insert(header::RETRY_AFTER, HeaderValue::from_static("1"));
         response
     }
 }
 
 impl WorkGate {
-    pub fn new(active: usize, queued: usize, account_active: usize, account_queued: usize) -> Self {
+    fn new(limits: GateLimits) -> Self {
         Self {
-            active: Arc::new(Semaphore::new(active)),
-            admitted: Arc::new(Semaphore::new(active + queued)),
+            active: Arc::new(Semaphore::new(limits.active)),
+            admitted: Arc::new(Semaphore::new(limits.active + limits.queued)),
             accounts: Mutex::new(HashMap::new()),
-            account_active,
-            account_capacity: account_active + account_queued,
+            account_active: limits.active_per_account,
+            account_capacity: limits.active_per_account + limits.queued_per_account,
         }
     }
 
-    pub async fn acquire(
-        &self,
-        account: &str,
-        shutdown: &Shutdown,
-    ) -> Result<WorkPermit, AdmissionError> {
+    pub async fn acquire(&self, account: &str, shutdown: &Shutdown) -> Result<WorkPermit, AdmissionError> {
         if shutdown.is_cancelled() {
             return Err(AdmissionError::Shutdown);
         }
-        let global_admitted = self
-            .admitted
-            .clone()
-            .try_acquire_owned()
-            .map_err(|_| AdmissionError::Capacity)?;
+
+        let global_admitted = self.admitted.clone().try_acquire_owned().map_err(|_| AdmissionError::Capacity)?;
         let account = {
             let mut accounts = self.accounts.lock();
             accounts.retain(|_, gate| gate.strong_count() > 0);
@@ -246,24 +248,11 @@ impl WorkGate {
                 gate
             }
         };
-        let account_admitted = account
-            .admitted
-            .clone()
-            .try_acquire_owned()
-            .map_err(|_| AdmissionError::Account)?;
+        let account_admitted = account.admitted.clone().try_acquire_owned().map_err(|_| AdmissionError::Account)?;
         let acquire = async {
-            let account_active = account
-                .active
-                .clone()
-                .acquire_owned()
-                .await
-                .map_err(|_| AdmissionError::Shutdown)?;
-            let global_active = self
-                .active
-                .clone()
-                .acquire_owned()
-                .await
-                .map_err(|_| AdmissionError::Shutdown)?;
+            let account_active = account.active.clone().acquire_owned().await.map_err(|_| AdmissionError::Shutdown)?;
+            let global_active = self.active.clone().acquire_owned().await.map_err(|_| AdmissionError::Shutdown)?;
+
             Ok((global_active, account_active))
         };
         let (global_active, account_active) = tokio::select! {
@@ -273,6 +262,7 @@ impl WorkGate {
                 result.map_err(|_| AdmissionError::Capacity)??
             }
         };
+
         Ok(WorkPermit {
             _global_active: global_active,
             _account_active: account_active,
@@ -303,18 +293,17 @@ mod tests {
 
     #[tokio::test]
     async fn account_capacity_does_not_prevent_another_account_and_drop_releases_slots() {
-        let gate = WorkGate::new(2, 0, 1, 0);
+        let gate = WorkGate::new(GateLimits {
+            active: 2,
+            queued: 0,
+            active_per_account: 1,
+            queued_per_account: 0,
+        });
         let shutdown = Shutdown::new();
         let first = gate.acquire("first", &shutdown).await.unwrap();
-        assert_eq!(
-            gate.acquire("first", &shutdown).await.err(),
-            Some(AdmissionError::Account)
-        );
+        assert_eq!(gate.acquire("first", &shutdown).await.err(), Some(AdmissionError::Account));
         let second = gate.acquire("second", &shutdown).await.unwrap();
-        assert_eq!(
-            gate.acquire("third", &shutdown).await.err(),
-            Some(AdmissionError::Capacity)
-        );
+        assert_eq!(gate.acquire("third", &shutdown).await.err(), Some(AdmissionError::Capacity));
         drop(first);
         drop(second);
         assert!(gate.acquire("third", &shutdown).await.is_ok());
@@ -323,7 +312,12 @@ mod tests {
 
     #[tokio::test]
     async fn bounded_queue_rejects_overflow_and_shutdown_releases_waiters() {
-        let gate = Arc::new(WorkGate::new(1, 1, 1, 1));
+        let gate = Arc::new(WorkGate::new(GateLimits {
+            active: 1,
+            queued: 1,
+            active_per_account: 1,
+            queued_per_account: 1,
+        }));
         let shutdown = Shutdown::new();
         let active = gate.acquire("active", &shutdown).await.unwrap();
         let pending = {
@@ -332,10 +326,7 @@ mod tests {
             tokio::spawn(async move { gate.acquire("queued", &shutdown).await })
         };
         tokio::task::yield_now().await;
-        assert_eq!(
-            gate.acquire("overflow", &shutdown).await.err(),
-            Some(AdmissionError::Capacity)
-        );
+        assert_eq!(gate.acquire("overflow", &shutdown).await.err(), Some(AdmissionError::Capacity));
         shutdown.cancel();
         assert_eq!(pending.await.unwrap().err(), Some(AdmissionError::Shutdown));
         drop(active);
@@ -345,7 +336,12 @@ mod tests {
 
     #[tokio::test]
     async fn response_drop_cannot_release_a_running_blocking_workers_budget() {
-        let gate = WorkGate::new(1, 0, 1, 0);
+        let gate = WorkGate::new(GateLimits {
+            active: 1,
+            queued: 0,
+            active_per_account: 1,
+            queued_per_account: 0,
+        });
         let shutdown = Shutdown::new();
         let permit = Arc::new(gate.acquire("account", &shutdown).await.unwrap());
         let worker_permit = Arc::clone(&permit);
@@ -358,15 +354,9 @@ mod tests {
         });
         running.await.unwrap();
         let response = permit.retain_response(Response::new(axum::body::Body::from("body")));
-        assert_eq!(
-            gate.acquire("other", &shutdown).await.err(),
-            Some(AdmissionError::Capacity)
-        );
+        assert_eq!(gate.acquire("other", &shutdown).await.err(), Some(AdmissionError::Capacity));
         drop(response);
-        assert_eq!(
-            gate.acquire("other", &shutdown).await.err(),
-            Some(AdmissionError::Capacity)
-        );
+        assert_eq!(gate.acquire("other", &shutdown).await.err(), Some(AdmissionError::Capacity));
         finish.send(()).unwrap();
         worker.await.unwrap();
         assert!(gate.acquire("other", &shutdown).await.is_ok());

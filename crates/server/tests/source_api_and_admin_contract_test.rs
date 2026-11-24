@@ -113,8 +113,6 @@ fn download_batch_manifest_and_resume_rules_are_encoded() {
             "checksum_for_file(&path, &metadata, &state.shutdown).await",
             "DOWNLOAD_CHECKSUM_CACHE",
             "header::IF_RANGE",
-            "value.trim() == etag.as_str()",
-            "filter(|_| if_range_matches)",
             "StatusCode::PARTIAL_CONTENT",
         ],
     );
@@ -130,6 +128,7 @@ fn library_search_shuffle_player_and_stats_rules_are_encoded() {
         "crates/server/src/api/stats.rs",
         "crates/server/src/api/auth.rs",
         "crates/server/src/security.rs",
+        "crates/server/src/download_files.rs",
         "crates/server/src/api/downloads.rs",
     ]);
 
@@ -214,17 +213,8 @@ fn admin_console_keeps_diagnostics_in_logs_without_a_dedicated_activity_page() {
             ".route(\"/logs/clear\", post(logs::admin_logs_clear))",
         ],
     );
-    for removed in [
-        "pub mod activity;",
-        "\"/activity\"",
-        "\"/activity/clear\"",
-        "\"/status/activity\"",
-    ] {
-        assert!(
-            !router.contains(removed),
-            "obsolete Activity route or module: {}",
-            removed
-        );
+    for removed in ["pub mod activity;", "\"/activity\"", "\"/activity/clear\"", "\"/status/activity\""] {
+        assert!(!router.contains(removed), "obsolete Activity route or module: {}", removed);
     }
 
     let shell = read_repo_files(&[
@@ -233,29 +223,16 @@ fn admin_console_keeps_diagnostics_in_logs_without_a_dedicated_activity_page() {
         "web/static/js/shell.js",
         "crates/server/src/admin/presentation.rs",
     ]);
-    for removed in [
-        "/activity",
-        "activity.js",
-        "setupActivityPage",
-        "activity-badge",
-        "nav_activity_current",
-    ] {
-        assert!(
-            !shell.contains(removed),
-            "obsolete Activity UI hook: {}",
-            removed
-        );
+    for removed in ["/activity", "activity.js", "setupActivityPage", "activity-badge", "nav_activity_current"] {
+        assert!(!shell.contains(removed), "obsolete Activity UI hook: {}", removed);
     }
+
     for removed in [
         "web/templates/activity.html",
         "web/static/js/activity.js",
         "crates/server/src/admin/activity.rs",
     ] {
-        assert!(
-            !repo_root().join(removed).exists(),
-            "obsolete Activity page file: {}",
-            removed
-        );
+        assert!(!repo_root().join(removed).exists(), "obsolete Activity page file: {}", removed);
     }
 }
 
@@ -263,9 +240,9 @@ fn admin_console_keeps_diagnostics_in_logs_without_a_dedicated_activity_page() {
 fn admin_library_and_user_management_rules_are_encoded() {
     let source = read_repo_files(&[
         "crates/server/src/admin/library.rs",
-        "crates/server/src/admin/library/view.rs",
+        "crates/server/src/admin/library/view/page.rs",
         "crates/server/src/admin/users.rs",
-        "crates/server/src/scan.rs",
+        "crates/server/src/scan/coordinator.rs",
     ]);
 
     assert_contains_all(

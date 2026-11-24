@@ -27,6 +27,7 @@ impl DatagramSocket {
         let socket = UdpSocket::bind(address).await?;
         let bound = socket.local_addr()?;
         let state = quinn_udp::UdpSocketState::new((&socket).into())?;
+
         Ok(Self {
             socket,
             state,
@@ -47,53 +48,38 @@ impl DatagramSocket {
         self.socket.writable().await
     }
 
-    pub(super) async fn recv(
-        &self,
-        output: &mut [u8],
-    ) -> io::Result<(usize, SocketAddr, SocketAddr)> {
+    pub(super) async fn recv(&self, output: &mut [u8]) -> io::Result<(usize, SocketAddr, SocketAddr)> {
         if let Some(packet) = self.pending.lock().unwrap().pop_front() {
             if packet.bytes.len() > output.len() {
                 return Err(io::ErrorKind::InvalidInput.into());
             }
+
             output[..packet.bytes.len()].copy_from_slice(&packet.bytes);
             return Ok((packet.bytes.len(), packet.from, packet.to));
         }
+
         loop {
             self.socket.readable().await?;
             let mut metadata = [quinn_udp::RecvMeta::default()];
             let result = self.socket.try_io(Interest::READABLE, || {
-                self.state.recv(
-                    (&self.socket).into(),
-                    &mut [IoSliceMut::new(output)],
-                    &mut metadata,
-                )
+                self.state.recv((&self.socket).into(), &mut [IoSliceMut::new(output)], &mut metadata)
             });
             match result {
                 Err(error) if error.kind() == io::ErrorKind::WouldBlock => continue,
                 Err(error) => return Err(error),
                 Ok(0) => continue,
                 Ok(_) => {
-                    return split_received(
-                        output,
-                        metadata[0],
-                        self.bound,
-                        &mut self.pending.lock().unwrap(),
-                    );
+                    return split_received(output, metadata[0], self.bound, &mut self.pending.lock().unwrap());
                 }
             }
         }
     }
 
-    pub(super) fn try_send(
-        &self,
-        bytes: &[u8],
-        from: SocketAddr,
-        to: SocketAddr,
-    ) -> io::Result<usize> {
+    pub(super) fn try_send(&self, bytes: &[u8], from: SocketAddr, to: SocketAddr) -> io::Result<usize> {
         let transmit = transmit(bytes, from, to, self.bound)?;
-        self.socket.try_io(Interest::WRITABLE, || {
-            self.state.try_send((&self.socket).into(), &transmit)
-        })?;
+        self.socket
+            .try_io(Interest::WRITABLE, || self.state.try_send((&self.socket).into(), &transmit))?;
+
         Ok(bytes.len())
     }
 }
@@ -121,6 +107,7 @@ fn local_destination(bound: SocketAddr, destination: Option<IpAddr>) -> io::Resu
             let mut address = SocketAddr::new(ip, bound.port());
             if let (SocketAddr::V6(address), SocketAddr::V6(bound)) = (&mut address, bound) {
                 address.set_scope_id(bound.scope_id());
+
                 if address.ip().is_unicast_link_local() && address.scope_id() == 0 {
                     // RecvMeta supplies the destination IP but not its interface
                     // index. Refuse an ambiguous scoped path instead of guessing.
@@ -130,17 +117,14 @@ fn local_destination(bound: SocketAddr, destination: Option<IpAddr>) -> io::Resu
                     ));
                 }
             }
+
             address
         }
         _ if !bound.ip().is_unspecified() => bound,
         // Guessing a wildcard address would register the wrong QUIC path.
-        _ => {
-            return Err(io::Error::new(
-                io::ErrorKind::InvalidData,
-                "UDP destination address missing",
-            ))
-        }
+        _ => return Err(io::Error::new(io::ErrorKind::InvalidData, "UDP destination address missing")),
     };
+
     Ok(canonical_address(address))
 }
 
@@ -150,12 +134,10 @@ fn split_received(
     bound: SocketAddr,
     pending: &mut VecDeque<ReceivedDatagram>,
 ) -> io::Result<(usize, SocketAddr, SocketAddr)> {
-    if metadata.len > output.len()
-        || metadata.stride == 0
-        || metadata.len.div_ceil(metadata.stride) > 64
-    {
+    if metadata.len > output.len() || metadata.stride == 0 || metadata.len.div_ceil(metadata.stride) > 64 {
         return Err(io::ErrorKind::InvalidData.into());
     }
+
     let from = canonical_address(metadata.addr);
     let to = local_destination(bound, metadata.dst_ip)?;
     let mut segments = output[..metadata.len].chunks(metadata.stride);
@@ -165,32 +147,27 @@ fn split_received(
         from,
         to,
     }));
+
     Ok((first, from, to))
 }
 
-fn transmit<'a>(
-    bytes: &'a [u8],
-    from: SocketAddr,
-    to: SocketAddr,
-    bound: SocketAddr,
-) -> io::Result<quinn_udp::Transmit<'a>> {
+fn transmit<'a>(bytes: &'a [u8], from: SocketAddr, to: SocketAddr, bound: SocketAddr) -> io::Result<quinn_udp::Transmit<'a>> {
     let from = canonical_address(from);
     let to = canonical_address(to);
     if from.port() != bound.port() || from.ip().is_unspecified() || from.is_ipv4() != to.is_ipv4() {
         return Err(io::ErrorKind::InvalidInput.into());
     }
+
     if !bound.ip().is_unspecified() && canonical_address(bound) != from {
         return Err(io::ErrorKind::AddrNotAvailable.into());
     }
+
     let destination = match (bound, to) {
-        (SocketAddr::V6(_), SocketAddr::V4(to)) => {
-            SocketAddr::V6(SocketAddrV6::new(to.ip().to_ipv6_mapped(), to.port(), 0, 0))
-        }
-        (SocketAddr::V4(_), SocketAddr::V6(_)) => {
-            return Err(io::ErrorKind::AddrNotAvailable.into())
-        }
+        (SocketAddr::V6(_), SocketAddr::V4(to)) => SocketAddr::V6(SocketAddrV6::new(to.ip().to_ipv6_mapped(), to.port(), 0, 0)),
+        (SocketAddr::V4(_), SocketAddr::V6(_)) => return Err(io::ErrorKind::AddrNotAvailable.into()),
         (_, to) => to,
     };
+
     Ok(quinn_udp::Transmit {
         destination,
         ecn: None,
@@ -231,22 +208,13 @@ mod tests {
         };
         assert_eq!(
             split_received(&bytes, metadata, "[::]:3001".parse().unwrap(), &mut pending).unwrap(),
-            (
-                2,
-                "198.51.100.2:4444".parse().unwrap(),
-                "192.0.2.8:3001".parse().unwrap()
-            )
+            (2, "198.51.100.2:4444".parse().unwrap(), "192.0.2.8:3001".parse().unwrap())
         );
         assert_eq!(
-            pending
-                .iter()
-                .map(|packet| packet.bytes.clone())
-                .collect::<Vec<_>>(),
+            pending.iter().map(|packet| packet.bytes.clone()).collect::<Vec<_>>(),
             [vec![3, 4], vec![5]]
         );
-        assert!(pending
-            .iter()
-            .all(|packet| packet.to == "192.0.2.8:3001".parse().unwrap()));
+        assert!(pending.iter().all(|packet| packet.to == "192.0.2.8:3001".parse().unwrap()));
     }
 
     #[test]
@@ -262,24 +230,11 @@ mod tests {
             dst_ip: Some("192.0.2.8".parse().unwrap()),
             ..Default::default()
         };
-        let (first, _, _) = split_received(
-            &bytes,
-            metadata,
-            "0.0.0.0:3001".parse().unwrap(),
-            &mut pending,
-        )
-        .unwrap();
+        let (first, _, _) = split_received(&bytes, metadata, "0.0.0.0:3001".parse().unwrap(), &mut pending).unwrap();
         assert_eq!(first, 1350);
         assert_eq!(pending.len(), 63);
         assert!(pending.iter().all(|packet| packet.bytes.len() == 1350));
-        assert_eq!(
-            first
-                + pending
-                    .iter()
-                    .map(|packet| packet.bytes.len())
-                    .sum::<usize>(),
-            capacity
-        );
+        assert_eq!(first + pending.iter().map(|packet| packet.bytes.len()).sum::<usize>(), capacity);
     }
 
     #[test]
@@ -292,10 +247,7 @@ mod tests {
         )
         .unwrap();
         assert_eq!(packet.src_ip, Some("192.0.2.8".parse().unwrap()));
-        assert_eq!(
-            packet.destination,
-            "[::ffff:198.51.100.2]:4444".parse().unwrap()
-        );
+        assert_eq!(packet.destination, "[::ffff:198.51.100.2]:4444".parse().unwrap());
         assert!(transmit(
             &[],
             "0.0.0.0:3001".parse().unwrap(),

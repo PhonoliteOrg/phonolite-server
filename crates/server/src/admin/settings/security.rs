@@ -1,4 +1,7 @@
 //! Password-confirmed rotation of the identity shared by HTTPS and QUIC.
+
+use std::{path::PathBuf, sync::Arc};
+
 use axum::{
     extract::{rejection::FormRejection, DefaultBodyLimit, Form, FromRef, State},
     http::{header, HeaderMap, StatusCode},
@@ -8,7 +11,6 @@ use axum::{
     Extension, Json, Router,
 };
 use serde::{Deserialize, Deserializer};
-use std::{path::PathBuf, sync::Arc};
 use zeroize::Zeroizing;
 
 use crate::{
@@ -79,105 +81,71 @@ async fn rotate_keys(
     let Some(Extension(tls)) = tls else {
         return failure(StatusCode::UPGRADE_REQUIRED, "HTTPS is required.");
     };
+
     let Some(token) = extract_session_cookie(&headers).map(Zeroizing::new) else {
         return failure(StatusCode::UNAUTHORIZED, "Sign in as an administrator.");
     };
+
     let user = match state.auth.user_from_token(&token) {
         Ok(Some(user)) => user,
         Ok(None) => return failure(StatusCode::UNAUTHORIZED, "Sign in as an administrator."),
-        Err(_) => {
-            return failure(
-                StatusCode::INTERNAL_SERVER_ERROR,
-                "Key rotation is unavailable.",
-            )
-        }
+        Err(_) => return failure(StatusCode::INTERNAL_SERVER_ERROR, "Key rotation is unavailable."),
     };
     if !matches!(user.role, UserRole::Admin | UserRole::SuperAdmin) {
         return failure(StatusCode::FORBIDDEN, "Administrator access is required.");
     }
+
     let payload = match payload {
-        Ok(Form(payload))
-            if payload.confirm == "rotate"
-                && !payload.password.is_empty()
-                && payload.password.len() <= 1024 =>
-        {
-            payload
-        }
-        _ => {
-            return failure(
-                StatusCode::BAD_REQUEST,
-                "Enter your current password and confirm key regeneration.",
-            )
-        }
+        Ok(Form(payload)) if payload.confirm == "rotate" && !payload.password.is_empty() && payload.password.len() <= 1024 => payload,
+        _ => return failure(StatusCode::BAD_REQUEST, "Enter your current password and confirm key regeneration."),
     };
-    let permit = match state
-        .security
-        .reserve_password_change(tls.peer, &user.username.trim().to_ascii_lowercase())
-    {
+
+    let permit = match state.security.reserve_password_work(tls.peer, &user.username.trim().to_ascii_lowercase()) {
         Ok(permit) => permit,
         Err(status) => return failure(status, "Too many attempts. Try again later."),
     };
+
     let lock = match ROTATION.try_lock() {
         Ok(lock) => lock,
         Err(_) => return failure(StatusCode::CONFLICT, "Key rotation is already in progress."),
     };
+
     let worker = state.clone();
     let result = state
         .shutdown
         .spawn_blocking_commit("identity-rotation", move || {
             let (_permit, _lock) = (permit, lock);
+
             if worker.shutdown.is_cancelled() {
-                return Err((
-                    StatusCode::SERVICE_UNAVAILABLE,
-                    "Server is shutting down.".to_string(),
-                ));
+                return Err((StatusCode::SERVICE_UNAVAILABLE, "Server is shutting down.".to_string()));
             }
+
             let authenticated = worker
                 .auth
                 .authenticate(&user.username, &payload.password)
-                .map_err(|_| {
-                    (
-                        StatusCode::INTERNAL_SERVER_ERROR,
-                        "Key rotation is unavailable.".to_string(),
-                    )
-                })?;
+                .map_err(|_| (StatusCode::INTERNAL_SERVER_ERROR, "Key rotation is unavailable.".to_string()))?;
             if authenticated.as_ref().map(|current| current.id.as_str()) != Some(user.id.as_str()) {
-                return Err((
-                    StatusCode::FORBIDDEN,
-                    "Current password is incorrect.".to_string(),
-                ));
+                return Err((StatusCode::FORBIDDEN, "Current password is incorrect.".to_string()));
             }
+
             // Recheck authorization after the password KDF, so an expired/revoked
             // session or demoted administrator cannot commit a rotation.
-            let current = worker.auth.user_from_token(&token).map_err(|_| {
-                (
-                    StatusCode::INTERNAL_SERVER_ERROR,
-                    "Key rotation is unavailable.".to_string(),
-                )
-            })?;
-            if !current.is_some_and(|current| {
-                current.id == user.id
-                    && matches!(current.role, UserRole::Admin | UserRole::SuperAdmin)
-            }) {
-                return Err((
-                    StatusCode::UNAUTHORIZED,
-                    "Your session has ended. Sign in again.".to_string(),
-                ));
+            let current = worker
+                .auth
+                .user_from_token(&token)
+                .map_err(|_| (StatusCode::INTERNAL_SERVER_ERROR, "Key rotation is unavailable.".to_string()))?;
+            if !current.is_some_and(|current| current.id == user.id && matches!(current.role, UserRole::Admin | UserRole::SuperAdmin)) {
+                return Err((StatusCode::UNAUTHORIZED, "Your session has ended. Sign in again.".to_string()));
             }
+
             if worker.shutdown.is_cancelled() {
-                return Err((
-                    StatusCode::SERVICE_UNAVAILABLE,
-                    "Server is shutting down.".to_string(),
-                ));
+                return Err((StatusCode::SERVICE_UNAVAILABLE, "Server is shutting down.".to_string()));
             }
-            let fingerprint = crate::tls::prepare_rotation(&worker.config_path, || {
-                worker
-                    .auth
-                    .clear_sessions()
-                    .map_err(|error| error.to_string())
-            })
-            .map_err(|message| (StatusCode::CONFLICT, message))?;
+
+            let fingerprint = crate::tls::prepare_rotation(&worker.config_path, || worker.auth.clear_sessions().map_err(|error| error.to_string()))
+                .map_err(|message| (StatusCode::CONFLICT, message))?;
             worker.security.invalidate_all_attempts();
+
             worker.events.emit_identity_rotation();
             // Scheduling belongs to the worker: cancellation/disposal cannot leave
             // a committed rotation waiting for the HTTP handler to be polled again.
@@ -190,11 +158,12 @@ async fn rotate_keys(
             let mut response = Json(serde_json::json!({
                 "ok": true,
                 "fingerprint": fingerprint,
-                "message": "New server keys generated. The server is restarting and everyone has been signed out. Reload this page, verify the new browser certificate, and sign in again. Apps will refresh the server key securely when users sign back in."
-            })).into_response();
-            response
-                .headers_mut()
-                .insert(header::CACHE_CONTROL, "no-store".parse().unwrap());
+                "message": "New server keys generated. The server is restarting and everyone has been signed out. \
+                    Reload this page, verify the new browser certificate, and sign in again. Apps will refresh the \
+                    server key securely when users sign back in."
+            }))
+            .into_response();
+            response.headers_mut().insert(header::CACHE_CONTROL, "no-store".parse().unwrap());
             response
         }
         Ok(Err((status, message))) => failure(status, &message),
@@ -207,40 +176,38 @@ async fn rotate_keys(
 
 fn failure(status: StatusCode, message: &str) -> Response {
     let mut response = json_error_response(status, message);
-    response
-        .headers_mut()
-        .insert(header::CACHE_CONTROL, "no-store".parse().unwrap());
+    response.headers_mut().insert(header::CACHE_CONTROL, "no-store".parse().unwrap());
     response
 }
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::time::Duration;
+
     use axum::{
         body::{to_bytes, Body},
         http::Request,
     };
-    use std::sync::atomic::{AtomicUsize, Ordering};
-    use std::time::Duration;
     use tower::ServiceExt;
 
+    use super::*;
+
     static RESTARTS: AtomicUsize = AtomicUsize::new(0);
+
     fn record_restart() {
         RESTARTS.fetch_add(1, Ordering::SeqCst);
     }
+
     struct Directory(PathBuf);
+
     impl Drop for Directory {
         fn drop(&mut self) {
             let _ = std::fs::remove_dir_all(&self.0);
         }
     }
 
-    async fn request(
-        state: &RotationState,
-        token: Option<&str>,
-        tls: bool,
-        body: &str,
-    ) -> Response {
+    async fn request(state: &RotationState, token: Option<&str>, tls: bool, body: &str) -> Response {
         let mut app = router().with_state(state.clone());
         if tls {
             app = app.layer(Extension(TlsConnection {
@@ -248,20 +215,18 @@ mod tests {
                 peer: "127.0.0.1".parse().unwrap(),
             }));
         }
-        let mut request = Request::post("/settings/security/rotate-keys")
-            .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded");
+
+        let mut request = Request::post("/settings/security/rotate-keys").header(header::CONTENT_TYPE, "application/x-www-form-urlencoded");
         if let Some(token) = token {
             request = request.header(header::COOKIE, format!("phonolite_session={token}"));
         }
-        app.oneshot(request.body(Body::from(body.to_owned())).unwrap())
-            .await
-            .unwrap()
+
+        app.oneshot(request.body(Body::from(body.to_owned())).unwrap()).await.unwrap()
     }
 
     #[tokio::test]
     async fn rotation_requires_https_admin_password_and_confirmation_then_revokes_every_session() {
-        let root =
-            std::env::temp_dir().join(format!("phonolite-rotation-api-{}", uuid::Uuid::new_v4()));
+        let root = std::env::temp_dir().join(format!("phonolite-rotation-api-{}", uuid::Uuid::new_v4()));
         std::fs::create_dir_all(&root).unwrap();
         let _directory = Directory(root.clone());
         let auth = AuthStore::new(
@@ -270,9 +235,7 @@ mod tests {
         );
         auth.init_tables().unwrap();
         let admin = auth.create_superadmin("admin", "correct-password").unwrap();
-        let listener = auth
-            .create_user("listener", "listener-password", UserRole::User)
-            .unwrap();
+        let listener = auth.create_user("listener", "listener-password", UserRole::User).unwrap();
         let admin_token = auth.create_session(&admin.id).unwrap().token;
         let listener_token = auth.create_session(&listener.id).unwrap().token;
         let state = RotationState {
@@ -285,41 +248,19 @@ mod tests {
         };
         let body = "password=correct-password&confirm=rotate";
         assert_eq!(
-            request(&state, Some(&admin_token), false, body)
-                .await
-                .status(),
+            request(&state, Some(&admin_token), false, body).await.status(),
             StatusCode::UPGRADE_REQUIRED
         );
+        assert_eq!(request(&state, None, true, body).await.status(), StatusCode::UNAUTHORIZED);
+        assert_eq!(request(&state, Some(&listener_token), true, body).await.status(), StatusCode::FORBIDDEN);
         assert_eq!(
-            request(&state, None, true, body).await.status(),
-            StatusCode::UNAUTHORIZED
-        );
-        assert_eq!(
-            request(&state, Some(&listener_token), true, body)
-                .await
-                .status(),
-            StatusCode::FORBIDDEN
-        );
-        assert_eq!(
-            request(
-                &state,
-                Some(&admin_token),
-                true,
-                "password=correct-password"
-            )
-            .await
-            .status(),
+            request(&state, Some(&admin_token), true, "password=correct-password").await.status(),
             StatusCode::BAD_REQUEST
         );
-        let rejected = request(
-            &state,
-            Some(&admin_token),
-            true,
-            "password=wrong-private-value&confirm=rotate",
-        )
-        .await;
+        let rejected = request(&state, Some(&admin_token), true, "password=wrong-private-value&confirm=rotate").await;
         assert_eq!(rejected.status(), StatusCode::FORBIDDEN);
         let rejected = to_bytes(rejected.into_body(), 4096).await.unwrap();
+
         assert!(!String::from_utf8_lossy(&rejected).contains("wrong-private-value"));
         assert!(auth.user_from_token(&admin_token).unwrap().is_some());
         assert!(auth.user_from_token(&listener_token).unwrap().is_some());
@@ -334,26 +275,17 @@ mod tests {
         let response = to_bytes(response.into_body(), 8192).await.unwrap();
         assert!(!String::from_utf8_lossy(&response).contains("PRIVATE KEY"));
         let response: serde_json::Value = serde_json::from_slice(&response).unwrap();
+
         assert_eq!(response["fingerprint"].as_str().unwrap().len(), 64);
         assert!(root.join("config.yaml.tls-rotation.json").exists());
         assert!(auth.user_from_token(&admin_token).unwrap().is_none());
         assert!(auth.user_from_token(&listener_token).unwrap().is_none());
-        assert_eq!(
-            RESTARTS.load(Ordering::SeqCst),
-            1,
-            "restart is recorded without launching a process"
-        );
+        assert_eq!(RESTARTS.load(Ordering::SeqCst), 1, "restart is recorded without launching a process");
         // A lost reply/retry after signing back in cannot overwrite the staged pair.
         let pending = std::fs::read(root.join("config.yaml.tls-rotation.json")).unwrap();
         let new_token = auth.create_session(&admin.id).unwrap().token;
-        assert_eq!(
-            request(&state, Some(&new_token), true, body).await.status(),
-            StatusCode::CONFLICT
-        );
-        assert_eq!(
-            pending,
-            std::fs::read(root.join("config.yaml.tls-rotation.json")).unwrap()
-        );
+        assert_eq!(request(&state, Some(&new_token), true, body).await.status(), StatusCode::CONFLICT);
+        assert_eq!(pending, std::fs::read(root.join("config.yaml.tls-rotation.json")).unwrap());
         assert!(auth.user_from_token(&new_token).unwrap().is_some());
         assert_eq!(RESTARTS.load(Ordering::SeqCst), 1);
     }

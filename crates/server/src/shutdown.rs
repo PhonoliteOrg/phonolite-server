@@ -1,4 +1,5 @@
 //! Shared cancellation, admission and diagnostics for server-owned work.
+
 use std::collections::BTreeMap;
 use std::future::Future;
 use std::sync::{
@@ -6,6 +7,7 @@ use std::sync::{
     Arc, Mutex,
 };
 use std::time::{Duration, Instant};
+
 use tokio::task::JoinHandle;
 use tokio_util::{
     sync::CancellationToken,
@@ -21,6 +23,7 @@ struct Registry {
     next: u64,
     jobs: BTreeMap<u64, Job>,
 }
+
 #[derive(Debug)]
 struct Job {
     name: String,
@@ -28,6 +31,7 @@ struct Job {
     stage: String,
     started: Instant,
 }
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct PendingJob {
     pub name: String,
@@ -35,34 +39,28 @@ pub struct PendingJob {
     pub stage: String,
     pub elapsed: Duration,
 }
+
 #[derive(Debug)]
 pub struct WorkGuard {
     registry: Arc<Mutex<Registry>>,
     id: u64,
     _token: TaskTrackerToken,
 }
+
 impl WorkGuard {
     pub fn stage(&self, stage: &str) {
-        if let Some(job) = self
-            .registry
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .jobs
-            .get_mut(&self.id)
-        {
+        if let Some(job) = self.registry.lock().unwrap_or_else(|e| e.into_inner()).jobs.get_mut(&self.id) {
             job.stage = stage.to_owned();
         }
     }
 }
+
 impl Drop for WorkGuard {
     fn drop(&mut self) {
-        self.registry
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .jobs
-            .remove(&self.id);
+        self.registry.lock().unwrap_or_else(|e| e.into_inner()).jobs.remove(&self.id);
     }
 }
+
 #[derive(Clone, Debug)]
 pub struct Shutdown {
     token: CancellationToken,
@@ -72,11 +70,13 @@ pub struct Shutdown {
     // 0: no action, 1: restart, 2: explicit stop. Stop always wins.
     action: Arc<AtomicU8>,
 }
+
 impl Default for Shutdown {
     fn default() -> Self {
         Self::new()
     }
 }
+
 impl Shutdown {
     pub fn new() -> Self {
         Self {
@@ -87,41 +87,45 @@ impl Shutdown {
             action: Arc::new(AtomicU8::new(0)),
         }
     }
+
     pub fn flag(&self) -> Arc<AtomicBool> {
         self.flag.clone()
     }
+
     pub fn is_cancelled(&self) -> bool {
         self.flag.load(Ordering::Acquire)
     }
+
     pub fn request_stop(&self) {
         self.action.store(2, Ordering::Release);
         self.cancel();
     }
+
     pub fn request_restart(&self) {
-        let _ = self
-            .action
-            .compare_exchange(0, 1, Ordering::AcqRel, Ordering::Acquire);
+        let _ = self.action.compare_exchange(0, 1, Ordering::AcqRel, Ordering::Acquire);
         self.cancel();
     }
+
     pub fn restart_requested(&self) -> bool {
         self.action.load(Ordering::Acquire) == 1
     }
+
     pub fn cancel(&self) {
-        self.registry
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .stopping = true;
+        self.registry.lock().unwrap_or_else(|e| e.into_inner()).stopping = true;
         self.flag.store(true, Ordering::Release);
         self.token.cancel();
     }
+
     pub async fn cancelled(&self) {
         self.token.cancelled().await;
     }
+
     fn register(&self, name: String, kind: &'static str, cleanup: bool) -> Option<WorkGuard> {
         let mut registry = self.registry.lock().unwrap_or_else(|e| e.into_inner());
         if registry.stopping && !cleanup {
             return None;
         }
+
         let id = registry.next;
         registry.next += 1;
         registry.jobs.insert(
@@ -133,15 +137,18 @@ impl Shutdown {
                 started: Instant::now(),
             },
         );
+
         Some(WorkGuard {
             registry: self.registry.clone(),
             id,
             _token: self.tasks.token(),
         })
     }
+
     pub fn track_operation(&self, name: &str) -> Option<WorkGuard> {
         self.register(name.to_owned(), "disposable", false)
     }
+
     pub fn pending_jobs(&self) -> Vec<PendingJob> {
         self.registry
             .lock()
@@ -156,12 +163,14 @@ impl Shutdown {
             })
             .collect()
     }
+
     pub fn log_pending(&self) {
         for job in self.pending_jobs() {
             tracing::warn!(job = %job.name, kind = job.kind, stage = %job.stage,
                 elapsed_ms = job.elapsed.as_millis() as u64, "Shutdown work still pending");
         }
     }
+
     #[track_caller]
     pub fn spawn<F>(&self, future: F) -> JoinHandle<()>
     where
@@ -169,6 +178,7 @@ impl Shutdown {
     {
         self.spawn_named(&std::panic::Location::caller().to_string(), future)
     }
+
     pub fn spawn_named<F>(&self, name: &str, future: F) -> JoinHandle<()>
     where
         F: Future<Output = ()> + Send + 'static,
@@ -180,9 +190,11 @@ impl Shutdown {
                 drop(future);
                 return;
             };
+
             tokio::select! { biased; _ = token.cancelled() => {}, _ = future => {} }
         })
     }
+
     #[track_caller]
     pub fn spawn_graceful<F>(&self, future: F) -> JoinHandle<F::Output>
     where
@@ -191,6 +203,7 @@ impl Shutdown {
     {
         self.spawn_graceful_named(&std::panic::Location::caller().to_string(), future)
     }
+
     pub fn spawn_graceful_named<F>(&self, name: &str, future: F) -> JoinHandle<F::Output>
     where
         F: Future + Send + 'static,
@@ -202,13 +215,16 @@ impl Shutdown {
             let Some(_guard) = guard else {
                 return std::future::pending().await;
             };
+
             future.await
         });
         if !admitted {
             handle.abort();
         }
+
         handle
     }
+
     #[track_caller]
     pub fn spawn_blocking<F, R>(&self, work: F) -> JoinHandle<R>
     where
@@ -217,6 +233,7 @@ impl Shutdown {
     {
         self.spawn_blocking_named(&std::panic::Location::caller().to_string(), work)
     }
+
     pub fn spawn_blocking_named<F, R>(&self, name: &str, work: F) -> JoinHandle<R>
     where
         F: FnOnce() -> R + Send + 'static,
@@ -230,9 +247,11 @@ impl Shutdown {
             if let Some(guard) = &_guard {
                 guard.stage("running");
             }
+
             work()
         })
     }
+
     pub fn spawn_blocking_commit<F, R>(&self, name: &str, work: F) -> JoinHandle<R>
     where
         F: FnOnce() -> R + Send + 'static,
@@ -244,9 +263,11 @@ impl Shutdown {
             if let Some(guard) = &_guard {
                 guard.stage("commit-or-rollback");
             }
+
             work()
         })
     }
+
     pub fn spawn_cleanup<F, R>(&self, name: &str, work: F) -> JoinHandle<R>
     where
         F: FnOnce() -> R + Send + 'static,
@@ -258,14 +279,12 @@ impl Shutdown {
             if let Some(guard) = &_guard {
                 guard.stage("cleanup");
             }
+
             work()
         })
     }
-    pub fn spawn_cancellable_blocking<F, R>(
-        &self,
-        name: &str,
-        work: F,
-    ) -> JoinHandle<Result<R, String>>
+
+    pub fn spawn_cancellable_blocking<F, R>(&self, name: &str, work: F) -> JoinHandle<Result<R, String>>
     where
         F: FnOnce() -> Result<R, String> + Send + 'static,
         R: Send + 'static,
@@ -276,26 +295,32 @@ impl Shutdown {
             let Some(guard) = guard else {
                 return Err("server shutting down".into());
             };
+
             guard.stage("running");
+
             if flag.load(Ordering::Acquire) {
                 return Err("server shutting down".into());
             }
+
             let result = work();
+
             if flag.load(Ordering::Acquire) {
                 return Err("server shutting down".into());
             }
+
             result
         })
     }
+
     pub async fn drain(&self, timeout: Duration) -> bool {
         self.cancel();
         self.tasks.close();
-        let complete = tokio::time::timeout(timeout, self.tasks.wait())
-            .await
-            .is_ok();
+
+        let complete = tokio::time::timeout(timeout, self.tasks.wait()).await.is_ok();
         if !complete {
             self.log_pending();
         }
+
         complete
     }
 }

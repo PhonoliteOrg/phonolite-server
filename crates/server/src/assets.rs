@@ -61,81 +61,56 @@ pub fn image_ext_from_url(url: &str) -> Option<&'static str> {
     }
 }
 
-pub fn resolve_cover_source(
-    library: &Library,
-    cover_ref: &CoverRef,
-) -> Result<Option<CoverSource>, String> {
+pub fn resolve_cover_source(library: &Library, cover_ref: &CoverRef) -> Result<Option<CoverSource>, String> {
     match cover_ref {
         CoverRef::Embedded { track_id } => {
-            let track = library
-                .get_track(track_id)
-                .map_err(|e| e.to_string())?
-                .ok_or("track not found")?;
-            let path = library
-                .resolve_relpath(&track.file_relpath)
-                .ok_or("music root not configured")?;
+            let track = library.get_track(track_id).map_err(|e| e.to_string())?.ok_or("track not found")?;
+            let path = library.resolve_relpath(&track.file_relpath).ok_or("music root not configured")?;
+
             Ok(Some(CoverSource::Embedded(path)))
         }
         CoverRef::File { relpath } => {
-            let path = library
-                .resolve_relpath(relpath)
-                .ok_or("music root not configured")?;
+            let path = library.resolve_relpath(relpath).ok_or("music root not configured")?;
             Ok(Some(CoverSource::File(path)))
         }
     }
 }
 
-pub fn resolve_artist_logo_source(
-    library: &Library,
-    metadata_root: &Path,
-    artist_id: &str,
-) -> Result<Option<CoverSource>, String> {
+pub fn resolve_artist_logo_source(library: &Library, metadata_root: &Path, artist_id: &str) -> Result<Option<CoverSource>, String> {
     if let Some(artist) = library.get_artist(artist_id).map_err(|e| e.to_string())? {
         let logo_ref = artist
             .logo_ref
             .filter(|value| !value.trim().is_empty())
-            .or_else(|| {
-                stored_artist_artwork_ref(metadata_root, artist_id, ArtistArtworkKind::Logo)
-            });
+            .or_else(|| stored_artist_artwork_ref(metadata_root, artist_id, ArtistArtworkKind::Logo));
         if let Some(logo_ref) = logo_ref {
             return Ok(Some(CoverSource::External(metadata_root.join(logo_ref))));
         }
     }
+
     Ok(None)
 }
 
-pub fn resolve_artist_banner_source(
-    library: &Library,
-    metadata_root: &Path,
-    artist_id: &str,
-) -> Result<Option<CoverSource>, String> {
+pub fn resolve_artist_banner_source(library: &Library, metadata_root: &Path, artist_id: &str) -> Result<Option<CoverSource>, String> {
     if let Some(artist) = library.get_artist(artist_id).map_err(|e| e.to_string())? {
         let banner_ref = artist
             .banner_ref
             .filter(|value| !value.trim().is_empty())
-            .or_else(|| {
-                stored_artist_artwork_ref(metadata_root, artist_id, ArtistArtworkKind::Banner)
-            });
+            .or_else(|| stored_artist_artwork_ref(metadata_root, artist_id, ArtistArtworkKind::Banner));
         if let Some(banner_ref) = banner_ref {
             return Ok(Some(CoverSource::External(metadata_root.join(banner_ref))));
         }
     }
+
     Ok(None)
 }
 
-pub fn resolve_artist_cover_source(
-    library: &Library,
-    metadata_root: &Path,
-    artist_id: &str,
-) -> Result<Option<CoverSource>, String> {
+pub fn resolve_artist_cover_source(library: &Library, metadata_root: &Path, artist_id: &str) -> Result<Option<CoverSource>, String> {
     // Try logo first, then first album cover
     if let Some(source) = resolve_artist_logo_source(library, metadata_root, artist_id)? {
         return Ok(Some(source));
     }
 
-    let albums = library
-        .list_artist_albums(artist_id)
-        .map_err(|e| e.to_string())?;
+    let albums = library.list_artist_albums(artist_id).map_err(|e| e.to_string())?;
     for album in albums {
         if let Some(cover_ref) = &album.cover_ref {
             return resolve_cover_source(library, cover_ref);
@@ -145,19 +120,11 @@ pub fn resolve_artist_cover_source(
     Ok(None)
 }
 
-pub async fn warm_cover_cache(
-    state: &AppState,
-    key: &CoverCacheKey,
-    source: CoverSource,
-) -> Result<(), String> {
+pub async fn warm_cover_cache(state: &AppState, key: &CoverCacheKey, source: CoverSource) -> Result<(), String> {
     ensure_cover_cached(state, key, source).await.map(|_| ())
 }
 
-pub(crate) async fn ensure_cover_cached(
-    state: &AppState,
-    key: &CoverCacheKey,
-    source: CoverSource,
-) -> Result<PathBuf, String> {
+pub(crate) async fn ensure_cover_cached(state: &AppState, key: &CoverCacheKey, source: CoverSource) -> Result<PathBuf, String> {
     let metadata_root = metadata_root_path(state);
     let cache_dir = metadata_root.join("covers");
     ensure_cover_cached_at_with_shutdown(&state.shutdown, &cache_dir, key, source).await
@@ -175,19 +142,14 @@ pub(crate) async fn cover_source_fingerprint(source: &CoverSource) -> Result<Str
     let modified = metadata
         .modified()
         .map_err(|err| format!("failed to read cover source modification time: {err}"))?;
-    let bytes = serde_json::to_vec(&(kind, path, metadata.len(), modified))
-        .map_err(|err| format!("failed to fingerprint cover source: {err}"))?;
+    let bytes = serde_json::to_vec(&(kind, path, metadata.len(), modified)).map_err(|err| format!("failed to fingerprint cover source: {err}"))?;
+
     Ok(blake3::hash(&bytes).to_hex().to_string())
 }
 
 #[cfg(test)]
-async fn ensure_cover_cached_at(
-    cache_dir: &Path,
-    key: &CoverCacheKey,
-    source: CoverSource,
-) -> Result<PathBuf, String> {
-    ensure_cover_cached_at_with_shutdown(&crate::shutdown::Shutdown::new(), cache_dir, key, source)
-        .await
+async fn ensure_cover_cached_at(cache_dir: &Path, key: &CoverCacheKey, source: CoverSource) -> Result<PathBuf, String> {
+    ensure_cover_cached_at_with_shutdown(&crate::shutdown::Shutdown::new(), cache_dir, key, source).await
 }
 
 async fn ensure_cover_cached_at_with_shutdown(
@@ -200,9 +162,7 @@ async fn ensure_cover_cached_at_with_shutdown(
     static WORKERS: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(4);
     static LOCKS: std::sync::OnceLock<Vec<tokio::sync::Mutex<()>>> = std::sync::OnceLock::new();
     ensure_asset_running(shutdown)?;
-    let _slot = SLOTS
-        .try_acquire()
-        .map_err(|_| "cover cache capacity reached")?;
+    let _slot = SLOTS.try_acquire().map_err(|_| "cover cache capacity reached")?;
     tokio::fs::create_dir_all(cache_dir)
         .await
         .map_err(|err| format!("failed to create cover cache: {err}"))?;
@@ -211,9 +171,10 @@ async fn ensure_cover_cached_at_with_shutdown(
     // Separate generations also avoid concurrent requests overwriting one
     // another's cached source while files are being rescanned.
     let fingerprint = cover_source_fingerprint(&source).await?;
-    let stripe = fingerprint.bytes().fold(0usize, |hash, value| {
-        hash.wrapping_mul(31).wrapping_add(value as usize)
-    }) % 32;
+    let stripe = fingerprint
+        .bytes()
+        .fold(0usize, |hash, value| hash.wrapping_mul(31).wrapping_add(value as usize))
+        % 32;
     let locks = LOCKS.get_or_init(|| (0..32).map(|_| tokio::sync::Mutex::new(())).collect());
     let _fill = tokio::select! {
         biased;
@@ -242,6 +203,7 @@ async fn ensure_cover_cached_at_with_shutdown(
         worker = WORKERS.acquire() => worker.map_err(|_| "cover cache closed")?,
     };
     let (data, mime) = fetch_cover(shutdown, source.clone()).await?;
+
     if cover_source_fingerprint(&source).await? != fingerprint {
         return Err("cover source changed while reading".to_owned());
     }
@@ -258,14 +220,14 @@ async fn ensure_cover_cached_at_with_shutdown(
             let _worker = worker;
             let _cleanup = CoverTemporaryFile(temporary.clone());
             ensure_asset_running(&cancellation)?;
-            std::fs::write(&temporary, data)
-                .map_err(|error| format!("failed to store cached cover: {error}"))?;
+            std::fs::write(&temporary, data).map_err(|error| format!("failed to store cached cover: {error}"))?;
             ensure_asset_running(&cancellation)?;
             if let Err(error) = std::fs::rename(&temporary, &publication) {
                 if !publication.exists() {
                     return Err(format!("failed to publish cached cover: {error}"));
                 }
             }
+
             Ok::<(), String>(())
         })
         .await
@@ -284,16 +246,12 @@ impl Drop for CoverTemporaryFile {
 
 /// Serve a source without buffering a full file per HTTP consumer. Embedded
 /// covers are extracted once through the bounded, atomically published cache.
-pub async fn stream_cover_response(
-    state: &AppState,
-    key: &CoverCacheKey,
-    source: CoverSource,
-    headers: &HeaderMap,
-) -> Response {
+pub async fn stream_cover_response(state: &AppState, key: &CoverCacheKey, source: CoverSource, headers: &HeaderMap) -> Response {
     let fingerprint = match cover_source_fingerprint(&source).await {
         Ok(fingerprint) => fingerprint,
         Err(error) => return crate::http::json_error_response(StatusCode::NOT_FOUND, error),
     };
+
     let path = match source {
         CoverSource::File(path) | CoverSource::External(path) => path,
         source @ CoverSource::Embedded(_) => match ensure_cover_cached(state, key, source).await {
@@ -301,29 +259,23 @@ pub async fn stream_cover_response(
             Err(error) => return crate::http::json_error_response(StatusCode::NOT_FOUND, error),
         },
     };
+
     let etag = format!("W/\"{fingerprint}\"");
     crate::artwork_cache::file_response(&path, &etag, headers, false).await
 }
 
-pub async fn fetch_cover(
-    shutdown: &crate::shutdown::Shutdown,
-    source: CoverSource,
-) -> Result<(Vec<u8>, String), String> {
+pub async fn fetch_cover(shutdown: &crate::shutdown::Shutdown, source: CoverSource) -> Result<(Vec<u8>, String), String> {
     ensure_asset_running(shutdown)?;
     match source {
         CoverSource::File(path) | CoverSource::External(path) => {
-            let data = tokio::fs::read(&path)
-                .await
-                .map_err(|_| "failed to read cover file".to_string())?;
+            let data = tokio::fs::read(&path).await.map_err(|_| "failed to read cover file".to_string())?;
             ensure_asset_running(shutdown)?;
-            let mime = mime_guess::from_path(&path)
-                .first_or_octet_stream()
-                .to_string();
+            let mime = mime_guess::from_path(&path).first_or_octet_stream().to_string();
+
             Ok((data, mime))
         }
         CoverSource::Embedded(path) => {
-            static EMBEDDED_WORKERS: std::sync::OnceLock<std::sync::Arc<tokio::sync::Semaphore>> =
-                std::sync::OnceLock::new();
+            static EMBEDDED_WORKERS: std::sync::OnceLock<std::sync::Arc<tokio::sync::Semaphore>> = std::sync::OnceLock::new();
             let workers = EMBEDDED_WORKERS
                 .get_or_init(|| std::sync::Arc::new(tokio::sync::Semaphore::new(4)))
                 .clone();
@@ -335,11 +287,7 @@ pub async fn fetch_cover(
             let art = crate::workers::read_cover(shutdown, &path, permit).await?;
             ensure_asset_running(shutdown)?;
             match art {
-                Some(art) => Ok((
-                    art.data,
-                    art.mime
-                        .unwrap_or_else(|| "application/octet-stream".to_string()),
-                )),
+                Some(art) => Ok((art.data, art.mime.unwrap_or_else(|| "application/octet-stream".to_string()))),
                 None => Err("no embedded cover found".to_string()),
             }
         }
@@ -372,10 +320,9 @@ pub async fn clear_metadata_assets(state: &AppState) -> Result<(), String> {
     let _archive = METADATA_ARCHIVE_LOCK.lock().await;
     let root = metadata_root_path(state);
     if root.exists() {
-        tokio::fs::remove_dir_all(&root)
-            .await
-            .map_err(|e| e.to_string())?;
+        tokio::fs::remove_dir_all(&root).await.map_err(|e| e.to_string())?;
     }
+
     Ok(())
 }
 
@@ -392,32 +339,23 @@ async fn clear_provider_assets_at(root: &Path) -> Result<(), String> {
         Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(()),
         Err(err) => return Err(err.to_string()),
     };
+
     while let Some(entry) = entries.next_entry().await.map_err(|err| err.to_string())? {
         if entry.file_name() == "restored" {
             continue;
         }
-        if entry
-            .file_type()
-            .await
-            .map_err(|err| err.to_string())?
-            .is_dir()
-        {
-            tokio::fs::remove_dir_all(entry.path())
-                .await
-                .map_err(|err| err.to_string())?;
+
+        if entry.file_type().await.map_err(|err| err.to_string())?.is_dir() {
+            tokio::fs::remove_dir_all(entry.path()).await.map_err(|err| err.to_string())?;
         } else {
-            tokio::fs::remove_file(entry.path())
-                .await
-                .map_err(|err| err.to_string())?;
+            tokio::fs::remove_file(entry.path()).await.map_err(|err| err.to_string())?;
         }
     }
+
     Ok(())
 }
 
-pub async fn prune_stale_metadata_assets(
-    state: &AppState,
-    library: &Library,
-) -> Result<MetadataAssetPruneStats, String> {
+pub async fn prune_stale_metadata_assets(state: &AppState, library: &Library) -> Result<MetadataAssetPruneStats, String> {
     let root = metadata_root_path(state);
     if !root.exists() {
         return Ok(MetadataAssetPruneStats::default());
@@ -429,72 +367,48 @@ pub async fn prune_stale_metadata_assets(
 
     let mut stats = MetadataAssetPruneStats::default();
     let metadata_root = &root;
-    stats.removed_files += prune_cover_cache(
-        &root.join("covers"),
-        &artist_ids,
-        &album_ids,
-        &track_ids,
-        |key| async move {
-            let source = match key {
-                CoverCacheKey::Album(id) => library
-                    .get_album(&id)
-                    .ok()
-                    .flatten()
-                    .and_then(|album| album.cover_ref)
-                    .and_then(|cover| resolve_cover_source(library, &cover).ok().flatten()),
-                CoverCacheKey::Track(id) => {
-                    resolve_cover_source(library, &CoverRef::Embedded { track_id: id })
-                        .ok()
-                        .flatten()
-                }
-                CoverCacheKey::Artist { id, variant } => match variant.as_str() {
-                    "logo" => resolve_artist_logo_source(library, metadata_root, &id),
-                    "banner" => resolve_artist_banner_source(library, metadata_root, &id),
-                    _ => resolve_artist_cover_source(library, metadata_root, &id),
-                }
+    stats.removed_files += prune_cover_cache(&root.join("covers"), &artist_ids, &album_ids, &track_ids, |key| async move {
+        let source = match key {
+            CoverCacheKey::Album(id) => library
+                .get_album(&id)
                 .ok()
-                .flatten(),
-            }?;
-            cover_source_fingerprint(&source).await.ok()
-        },
-    )
+                .flatten()
+                .and_then(|album| album.cover_ref)
+                .and_then(|cover| resolve_cover_source(library, &cover).ok().flatten()),
+            CoverCacheKey::Track(id) => resolve_cover_source(library, &CoverRef::Embedded { track_id: id }).ok().flatten(),
+            CoverCacheKey::Artist { id, variant } => match variant.as_str() {
+                "logo" => resolve_artist_logo_source(library, metadata_root, &id),
+                "banner" => resolve_artist_banner_source(library, metadata_root, &id),
+                _ => resolve_artist_cover_source(library, metadata_root, &id),
+            }
+            .ok()
+            .flatten(),
+        }?;
+        cover_source_fingerprint(&source).await.ok()
+    })
     .await?;
     stats.removed_files += prune_flat_artist_assets(&root.join("logos"), &artist_ids).await?;
     stats.removed_files += prune_flat_artist_assets(&root.join("banners"), &artist_ids).await?;
     stats.removed_dirs += prune_legacy_artist_assets(&root.join("artists"), &artist_ids).await?;
+
     Ok(stats)
 }
 
 fn load_artist_ids(library: &Library) -> Result<HashSet<String>, String> {
-    collect_catalogue_ids(
-        500,
-        |cursor, limit| library.page_artists(cursor, limit),
-        |artist| artist.id,
-    )
+    collect_catalogue_ids(500, |cursor, limit| library.page_artists(cursor, limit), |artist| artist.id)
 }
 
 fn load_album_ids(library: &Library) -> Result<HashSet<String>, String> {
-    collect_catalogue_ids(
-        500,
-        |cursor, limit| library.page_albums(cursor, limit),
-        |album| album.id,
-    )
+    collect_catalogue_ids(500, |cursor, limit| library.page_albums(cursor, limit), |album| album.id)
 }
 
 fn load_track_ids(library: &Library) -> Result<HashSet<String>, String> {
-    collect_catalogue_ids(
-        1000,
-        |cursor, limit| library.page_tracks(cursor, limit),
-        |track| track.id,
-    )
+    collect_catalogue_ids(1000, |cursor, limit| library.page_tracks(cursor, limit), |track| track.id)
 }
 
 fn collect_catalogue_ids<T>(
     page_size: usize,
-    mut read_page: impl FnMut(
-        &mut Option<String>,
-        usize,
-    ) -> Result<(Vec<T>, usize), library::LibraryError>,
+    mut read_page: impl FnMut(&mut Option<String>, usize) -> Result<(Vec<T>, usize), library::LibraryError>,
     item_id: impl Fn(T) -> String,
 ) -> Result<HashSet<String>, String> {
     let mut ids = HashSet::new();
@@ -507,8 +421,10 @@ fn collect_catalogue_ids<T>(
         if items.is_empty() {
             break;
         }
+
         ids.extend(items.into_iter().map(&item_id));
     }
+
     Ok(ids)
 }
 
@@ -529,18 +445,19 @@ where
         Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(0),
         Err(err) => return Err(err.to_string()),
     };
+
     while let Some(entry) = entries.next_entry().await.map_err(|e| e.to_string())? {
         let path = entry.path();
         if !path.is_file() {
             continue;
         }
+
         let Some(stem) = path.file_stem().and_then(|value| value.to_str()) else {
             continue;
         };
+
         // New cover cache names carry a source fingerprint after the ID.
-        let (identity, generation) = stem
-            .split_once('.')
-            .map_or((stem, None), |(id, generation)| (id, Some(generation)));
+        let (identity, generation) = stem.split_once('.').map_or((stem, None), |(id, generation)| (id, Some(generation)));
         let (key, live) = if let Some(id) = identity.strip_prefix("album-") {
             (CoverCacheKey::Album(id.to_owned()), album_ids.contains(id))
         } else if let Some(id) = identity.strip_prefix("track-") {
@@ -578,70 +495,67 @@ where
                 None => true, // Legacy cache bytes do not identify their source.
             };
         if stale {
-            tokio::fs::remove_file(&path)
-                .await
-                .map_err(|e| e.to_string())?;
+            tokio::fs::remove_file(&path).await.map_err(|e| e.to_string())?;
             removed += 1;
         }
     }
+
     Ok(removed)
 }
 
-async fn prune_flat_artist_assets(
-    dir: &Path,
-    artist_ids: &HashSet<String>,
-) -> Result<usize, String> {
+async fn prune_flat_artist_assets(dir: &Path, artist_ids: &HashSet<String>) -> Result<usize, String> {
     let mut removed = 0usize;
     let mut entries = match tokio::fs::read_dir(dir).await {
         Ok(entries) => entries,
         Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(0),
         Err(err) => return Err(err.to_string()),
     };
+
     while let Some(entry) = entries.next_entry().await.map_err(|e| e.to_string())? {
         let path = entry.path();
         if !path.is_file() {
             continue;
         }
+
         let Some(stem) = path.file_stem().and_then(|value| value.to_str()) else {
             continue;
         };
+
         // Versioned image names and URL source records start with the artist ID.
         let artist_id = stem.split('.').next().unwrap_or(stem);
         if !artist_ids.contains(artist_id) {
-            tokio::fs::remove_file(&path)
-                .await
-                .map_err(|e| e.to_string())?;
+            tokio::fs::remove_file(&path).await.map_err(|e| e.to_string())?;
             removed += 1;
         }
     }
+
     Ok(removed)
 }
 
-async fn prune_legacy_artist_assets(
-    dir: &Path,
-    artist_ids: &HashSet<String>,
-) -> Result<usize, String> {
+async fn prune_legacy_artist_assets(dir: &Path, artist_ids: &HashSet<String>) -> Result<usize, String> {
     let mut removed = 0usize;
     let mut entries = match tokio::fs::read_dir(dir).await {
         Ok(entries) => entries,
         Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(0),
         Err(err) => return Err(err.to_string()),
     };
+
     while let Some(entry) = entries.next_entry().await.map_err(|e| e.to_string())? {
         let path = entry.path();
         if !path.is_dir() {
             continue;
         }
+
         let Some(name) = path.file_name().and_then(|value| value.to_str()) else {
             continue;
         };
+
         if !artist_ids.contains(name) {
-            tokio::fs::remove_dir_all(&path)
-                .await
-                .map_err(|e| e.to_string())?;
+            tokio::fs::remove_dir_all(&path).await.map_err(|e| e.to_string())?;
             removed += 1;
         }
     }
+
     Ok(removed)
 }
 
@@ -651,22 +565,18 @@ mod tests {
 
     #[test]
     fn asset_id_collection_exhausts_pages_with_stale_names_and_duplicate_aliases() {
-        use redb::{Database, TableDefinition};
         use std::sync::Arc;
+
+        use redb::{Database, TableDefinition};
 
         const ARTISTS: TableDefinition<&str, &[u8]> = TableDefinition::new("artists");
         const NAMES: TableDefinition<&str, &[u8]> = TableDefinition::new("artists_by_name");
 
         for (aliases, stale_names, expected_reads) in [(0, 0, 3), (0, 2, 3), (2, 0, 4), (2, 2, 4)] {
-            let db = Arc::new(
-                Database::builder()
-                    .create_with_backend(redb::backends::InMemoryBackend::new())
-                    .unwrap(),
-            );
-            let library = Library::load_or_scan_with_db(Vec::new(), db.clone())
-                .unwrap()
-                .0;
+            let db = Arc::new(Database::builder().create_with_backend(redb::backends::InMemoryBackend::new()).unwrap());
+            let library = Library::load_or_scan_with_db(Vec::new(), db.clone()).unwrap().0;
             let write = db.begin_write().unwrap();
+
             {
                 let mut artists = write.open_table(ARTISTS).unwrap();
                 let mut names = write.open_table(NAMES).unwrap();
@@ -680,30 +590,21 @@ mod tests {
                         logo_ref: None,
                         banner_ref: None,
                     };
-                    artists
-                        .insert(id.as_str(), bincode::serialize(&artist).unwrap().as_slice())
-                        .unwrap();
-                    names
-                        .insert(format!("{id}\x1f{id}").as_str(), id.as_bytes())
-                        .unwrap();
+                    artists.insert(id.as_str(), bincode::serialize(&artist).unwrap().as_slice()).unwrap();
+                    names.insert(format!("{id}\x1f{id}").as_str(), id.as_bytes()).unwrap();
                 }
+
                 for index in 0..aliases {
                     names
-                        .insert(
-                            format!("alias-{index}\x1fartist-0").as_str(),
-                            b"artist-0".as_slice(),
-                        )
+                        .insert(format!("alias-{index}\x1fartist-0").as_str(), b"artist-0".as_slice())
                         .unwrap();
                 }
+
                 for index in 0..stale_names {
-                    names
-                        .insert(
-                            format!("stale-{index}\x1fmissing").as_str(),
-                            b"missing".as_slice(),
-                        )
-                        .unwrap();
+                    names.insert(format!("stale-{index}\x1fmissing").as_str(), b"missing".as_slice()).unwrap();
                 }
             }
+
             write.commit().unwrap();
 
             let mut reads = 0;
@@ -720,14 +621,7 @@ mod tests {
             )
             .unwrap();
             assert_eq!(reads, expected_reads);
-            assert_eq!(
-                ids,
-                HashSet::from([
-                    "artist-0".to_owned(),
-                    "artist-1".to_owned(),
-                    "artist-2".to_owned()
-                ])
-            );
+            assert_eq!(ids, HashSet::from(["artist-0".to_owned(), "artist-1".to_owned(), "artist-2".to_owned()]));
         }
     }
 
@@ -746,6 +640,7 @@ mod tests {
             },
             |id| id,
         );
+
         assert_eq!(reads, 2);
         assert_eq!(result.unwrap_err(), "library work cancelled");
     }
@@ -754,8 +649,7 @@ mod tests {
 
     impl TestDirectory {
         fn new() -> Self {
-            let path =
-                std::env::temp_dir().join(format!("phonolite-artwork-{}", uuid::Uuid::new_v4()));
+            let path = std::env::temp_dir().join(format!("phonolite-artwork-{}", uuid::Uuid::new_v4()));
             std::fs::create_dir_all(&path).unwrap();
             Self(path)
         }
@@ -776,11 +670,7 @@ mod tests {
         let album = music.join("Artist/Album");
         std::fs::create_dir_all(&album).unwrap();
         std::fs::write(album.join("Track.mp3"), b"untagged audio fixture").unwrap();
-        let (library, _) = Library::load_or_scan(
-            vec![library::LibraryRoot::new(String::new(), music)],
-            dir.0.join("index.redb"),
-        )
-        .unwrap();
+        let (library, _) = Library::load_or_scan(vec![library::LibraryRoot::new(String::new(), music)], dir.0.join("index.redb")).unwrap();
         let (mut artists, total) = library.list_artists_for_browse(None, 10, 0, false).unwrap();
         assert_eq!(total, 1);
         let artist_id = artists[0].id.clone();
@@ -804,15 +694,14 @@ mod tests {
         for artist in &mut artists {
             recover_artist_artwork(&metadata, artist);
         }
+
         let views = crate::library_views::build_artist_views(&library, artists).unwrap();
         let expected_ref = format!("logos/{filename}");
         assert_eq!(views[0].logo_ref.as_deref(), Some(expected_ref.as_str()));
 
         // The image endpoint must resolve the same file even though the stored
         // artist still has no reference and no provider lookup has happened.
-        let source = resolve_artist_logo_source(&library, &metadata, &artist_id)
-            .unwrap()
-            .unwrap();
+        let source = resolve_artist_logo_source(&library, &metadata, &artist_id).unwrap().unwrap();
         let cached = ensure_cover_cached_at(
             &metadata.join("covers"),
             &CoverCacheKey::Artist {
@@ -823,16 +712,10 @@ mod tests {
         )
         .await
         .unwrap();
+
         assert_eq!(std::fs::read(cached).unwrap(), bytes);
-        assert!(library
-            .get_artist(&artist_id)
-            .unwrap()
-            .unwrap()
-            .logo_ref
-            .is_none());
-        assert!(resolve_artist_logo_source(&library, &metadata, "unknown")
-            .unwrap()
-            .is_none());
+        assert!(library.get_artist(&artist_id).unwrap().unwrap().logo_ref.is_none());
+        assert!(resolve_artist_logo_source(&library, &metadata, "unknown").unwrap().is_none());
     }
 
     #[tokio::test]
@@ -840,17 +723,15 @@ mod tests {
         let dir = TestDirectory::new();
         for folder in ["logos", "covers", "restored"] {
             tokio::fs::create_dir_all(dir.0.join(folder)).await.unwrap();
-            tokio::fs::write(dir.0.join(folder).join("image.png"), b"image")
-                .await
-                .unwrap();
+            tokio::fs::write(dir.0.join(folder).join("image.png"), b"image").await.unwrap();
         }
+
         clear_provider_assets_at(&dir.0).await.unwrap();
+
         assert!(dir.0.join("restored/image.png").exists());
         assert!(!dir.0.join("logos").exists());
         assert!(!dir.0.join("covers").exists());
-        clear_provider_assets_at(&dir.0.join("missing"))
-            .await
-            .unwrap();
+        clear_provider_assets_at(&dir.0.join("missing")).await.unwrap();
     }
 
     #[tokio::test]
@@ -858,67 +739,41 @@ mod tests {
         let dir = TestDirectory::new();
         let source = dir.0.join("cover.jpg");
         let cache = dir.0.join("covers");
-        tokio::fs::write(&source, b"original artwork")
-            .await
-            .unwrap();
+        tokio::fs::write(&source, b"original artwork").await.unwrap();
         let key = CoverCacheKey::Album("album".to_owned());
-        let first = ensure_cover_cached_at(&cache, &key, CoverSource::File(source.clone()))
-            .await
-            .unwrap();
+        let first = ensure_cover_cached_at(&cache, &key, CoverSource::File(source.clone())).await.unwrap();
         assert_eq!(tokio::fs::read(&first).await.unwrap(), b"original artwork");
 
         // Alter only the cached bytes to prove an unchanged source takes the
         // cache path, rather than performing another extraction or copy.
-        tokio::fs::write(&first, b"cached generation")
-            .await
-            .unwrap();
-        let reused = ensure_cover_cached_at(&cache, &key, CoverSource::File(source.clone()))
-            .await
-            .unwrap();
+        tokio::fs::write(&first, b"cached generation").await.unwrap();
+        let reused = ensure_cover_cached_at(&cache, &key, CoverSource::File(source.clone())).await.unwrap();
+
         assert_eq!(reused, first);
-        assert_eq!(
-            tokio::fs::read(&reused).await.unwrap(),
-            b"cached generation"
-        );
+        assert_eq!(tokio::fs::read(&reused).await.unwrap(), b"cached generation");
 
         let old_modified = std::fs::metadata(&source).unwrap().modified().unwrap();
-        tokio::fs::write(&source, b"updated artwork!")
-            .await
-            .unwrap();
+        tokio::fs::write(&source, b"updated artwork!").await.unwrap();
         std::fs::OpenOptions::new()
             .write(true)
             .open(&source)
             .unwrap()
             .set_modified(old_modified + std::time::Duration::from_secs(1))
             .unwrap();
-        let refreshed = ensure_cover_cached_at(&cache, &key, CoverSource::File(source.clone()))
-            .await
-            .unwrap();
+        let refreshed = ensure_cover_cached_at(&cache, &key, CoverSource::File(source.clone())).await.unwrap();
+
         assert_ne!(refreshed, first);
-        assert_eq!(
-            tokio::fs::read(&refreshed).await.unwrap(),
-            b"updated artwork!"
-        );
+        assert_eq!(tokio::fs::read(&refreshed).await.unwrap(), b"updated artwork!");
 
         let replacement = dir.0.join("other-cover.jpg");
-        tokio::fs::write(&replacement, b"different referenced artwork")
-            .await
-            .unwrap();
-        let changed_ref = ensure_cover_cached_at(&cache, &key, CoverSource::File(replacement))
-            .await
-            .unwrap();
+        tokio::fs::write(&replacement, b"different referenced artwork").await.unwrap();
+        let changed_ref = ensure_cover_cached_at(&cache, &key, CoverSource::File(replacement)).await.unwrap();
+
         assert_ne!(changed_ref, refreshed);
-        assert_eq!(
-            tokio::fs::read(&changed_ref).await.unwrap(),
-            b"different referenced artwork"
-        );
+        assert_eq!(tokio::fs::read(&changed_ref).await.unwrap(), b"different referenced artwork");
 
         tokio::fs::remove_file(&source).await.unwrap();
-        assert!(
-            ensure_cover_cached_at(&cache, &key, CoverSource::File(source))
-                .await
-                .is_err()
-        );
+        assert!(ensure_cover_cached_at(&cache, &key, CoverSource::File(source)).await.is_err());
     }
 
     #[tokio::test]
@@ -927,12 +782,8 @@ mod tests {
         let source = dir.0.join("correct.jpg");
         let cache = dir.0.join("covers");
         tokio::fs::create_dir_all(&cache).await.unwrap();
-        tokio::fs::write(cache.join("artist-logo-artist.jpg"), b"wrong old artist")
-            .await
-            .unwrap();
-        tokio::fs::write(&source, b"verified artist artwork")
-            .await
-            .unwrap();
+        tokio::fs::write(cache.join("artist-logo-artist.jpg"), b"wrong old artist").await.unwrap();
+        tokio::fs::write(&source, b"verified artist artwork").await.unwrap();
         let path = ensure_cover_cached_at(
             &cache,
             &CoverCacheKey::Artist {
@@ -943,10 +794,7 @@ mod tests {
         )
         .await
         .unwrap();
-        assert_eq!(
-            tokio::fs::read(path).await.unwrap(),
-            b"verified artist artwork"
-        );
+        assert_eq!(tokio::fs::read(path).await.unwrap(), b"verified artist artwork");
     }
 
     #[tokio::test]
@@ -961,15 +809,12 @@ mod tests {
         ] {
             tokio::fs::write(dir.0.join(name), b"image").await.unwrap();
         }
+
         let albums = HashSet::from(["live".to_owned()]);
         assert_eq!(
-            prune_cover_cache(
-                &dir.0,
-                &HashSet::new(),
-                &albums,
-                &HashSet::new(),
-                |_| async { Some("fingerprint".to_owned()) }
-            )
+            prune_cover_cache(&dir.0, &HashSet::new(), &albums, &HashSet::new(), |_| async {
+                Some("fingerprint".to_owned())
+            })
             .await
             .unwrap(),
             4
@@ -978,20 +823,11 @@ mod tests {
 
         let flat = dir.0.join("logos");
         tokio::fs::create_dir_all(&flat).await.unwrap();
-        for name in [
-            "live.content.jpg",
-            "live.source",
-            "removed.content.jpg",
-            "removed.source",
-        ] {
+        for name in ["live.content.jpg", "live.source", "removed.content.jpg", "removed.source"] {
             tokio::fs::write(flat.join(name), b"asset").await.unwrap();
         }
-        assert_eq!(
-            prune_flat_artist_assets(&flat, &HashSet::from(["live".to_owned()]))
-                .await
-                .unwrap(),
-            2
-        );
+
+        assert_eq!(prune_flat_artist_assets(&flat, &HashSet::from(["live".to_owned()])).await.unwrap(), 2);
         assert!(flat.join("live.content.jpg").exists());
         assert!(flat.join("live.source").exists());
     }
@@ -999,11 +835,9 @@ mod tests {
     #[test]
     fn stable_cover_urls_require_http_cache_revalidation() {
         let response = cover_response(vec![1, 2, 3], "image/png");
-        assert_eq!(
-            response.headers().get(header::CACHE_CONTROL).unwrap(),
-            "private, no-cache"
-        );
+        assert_eq!(response.headers().get(header::CACHE_CONTROL).unwrap(), "private, no-cache");
     }
+
     #[tokio::test]
     async fn shutdown_prevents_source_reads_and_new_cover_cache_writes() {
         let directory = TestDirectory::new();
@@ -1014,22 +848,15 @@ mod tests {
             CoverSource::Embedded(directory.0.join("missing.flac")),
             CoverSource::File(directory.0.join("missing.jpg")),
         ] {
+            assert_eq!(fetch_cover(&shutdown, source.clone()).await.unwrap_err(), "server shutting down");
             assert_eq!(
-                fetch_cover(&shutdown, source.clone()).await.unwrap_err(),
-                "server shutting down"
-            );
-            assert_eq!(
-                ensure_cover_cached_at_with_shutdown(
-                    &shutdown,
-                    &cache,
-                    &CoverCacheKey::Track("cancelled".into()),
-                    source
-                )
-                .await
-                .unwrap_err(),
+                ensure_cover_cached_at_with_shutdown(&shutdown, &cache, &CoverCacheKey::Track("cancelled".into()), source)
+                    .await
+                    .unwrap_err(),
                 "server shutting down"
             );
         }
+
         assert!(!cache.exists());
         assert!(shutdown.drain(std::time::Duration::from_secs(1)).await);
     }

@@ -43,6 +43,7 @@ impl<'de> Deserialize<'de> for MusicRootConfig {
             Repr::Path(path) => (String::new(), path),
             Repr::Full { id, path } => (id.unwrap_or_default(), path),
         };
+
         Ok(Self { id, path })
     }
 }
@@ -172,41 +173,20 @@ impl Default for ServerConfig {
     }
 }
 
-#[derive(Debug)]
+#[derive(Debug, thiserror::Error)]
 pub enum ConfigError {
-    Io(std::io::Error),
-    Yaml(serde_yaml::Error),
+    #[error("io error: {0}")]
+    Io(#[from] std::io::Error),
+    #[error("yaml error: {0}")]
+    Yaml(#[from] serde_yaml::Error),
+    #[error("{0}")]
     InvalidPorts(&'static str),
+    #[error("{0}")]
     InvalidAdminBind(&'static str),
+    #[error("{0}")]
     InvalidBackupLimits(&'static str),
+    #[error("{0}")]
     InvalidResources(&'static str),
-}
-
-impl std::fmt::Display for ConfigError {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        match self {
-            ConfigError::Io(err) => write!(f, "io error: {}", err),
-            ConfigError::Yaml(err) => write!(f, "yaml error: {}", err),
-            ConfigError::InvalidPorts(err) => f.write_str(err),
-            ConfigError::InvalidAdminBind(err) => f.write_str(err),
-            ConfigError::InvalidBackupLimits(err) => f.write_str(err),
-            ConfigError::InvalidResources(err) => f.write_str(err),
-        }
-    }
-}
-
-impl std::error::Error for ConfigError {}
-
-impl From<std::io::Error> for ConfigError {
-    fn from(err: std::io::Error) -> Self {
-        ConfigError::Io(err)
-    }
-}
-
-impl From<serde_yaml::Error> for ConfigError {
-    fn from(err: serde_yaml::Error) -> Self {
-        ConfigError::Yaml(err)
-    }
 }
 
 pub fn validate_backup_limits(config: &ServerConfig) -> Result<(), &'static str> {
@@ -219,26 +199,22 @@ pub fn validate_backup_limits(config: &ServerConfig) -> Result<(), &'static str>
             return Err("metadata backup size limits must be positive MiB values without byte-count overflow");
         }
     }
+
     if config.metadata_backup_max_manifest_mib * 1024 * 1024 > isize::MAX as u64 {
-        return Err(
-            "metadata backup manifest limit exceeds this platform's addressable allocation size",
-        );
+        return Err("metadata backup manifest limit exceeds this platform's addressable allocation size");
     }
+
     Ok(())
 }
 
 pub fn validate_download_limits(config: &ServerConfig) -> Result<(), &'static str> {
     if config.download_file_max_mib == 0
         || config.download_cache_max_mib < config.download_file_max_mib
-        || config
-            .download_cache_max_mib
-            .checked_mul(1024 * 1024)
-            .is_none()
+        || config.download_cache_max_mib.checked_mul(1024 * 1024).is_none()
     {
-        return Err(
-            "download file limit must be positive and fit within the download cache limit in MiB",
-        );
+        return Err("download file limit must be positive and fit within the download cache limit in MiB");
     }
+
     Ok(())
 }
 
@@ -246,21 +222,27 @@ pub fn validate_ports(port: u16, admin_port: u16, quic_port: u16) -> Result<(), 
     if port == 0 {
         return Err("port must be between 1 and 65535");
     }
+
     if admin_port == 0 {
         return Err("admin_port must be between 1 and 65535");
     }
+
     if quic_port == 0 {
         return Err("quic_port must be between 1 and 65535");
     }
+
     if quic_port == port {
         return Err("quic_port must be different from port");
     }
+
     if port == admin_port {
         return Err("port must be different from admin_port");
     }
+
     if quic_port == admin_port {
         return Err("quic_port must be different from admin_port");
     }
+
     Ok(())
 }
 
@@ -272,6 +254,7 @@ pub fn parse_admin_bind_addr(value: &str) -> Result<IpAddr, &'static str> {
     if ip.is_multicast() || ip == IpAddr::V4(std::net::Ipv4Addr::BROADCAST) {
         return Err("admin_bind_addr must be a local interface or wildcard IP address");
     }
+
     Ok(ip)
 }
 
@@ -310,58 +293,67 @@ pub fn load_or_create_config(path: &Path) -> Result<(ServerConfig, bool), Config
                 });
             }
         }
+
         let prev_version = config.version;
         if config.version < CONFIG_VERSION {
             config.version = CONFIG_VERSION;
         }
+
         if config.metadata_path.trim().is_empty() {
             config.metadata_path = "metadata".to_string();
         }
+
         if config.log_dir.trim().is_empty() {
             config.log_dir = "logs".to_string();
         }
+
         if config.stream_cache_dir.trim().is_empty() {
             config.stream_cache_dir = "stream_cache".to_string();
         }
+
         if prev_version < 7 {
             config.log_debug_enabled = false;
         }
+
         if prev_version < 8 && config.log_dir.trim().is_empty() {
             config.log_dir = "logs".to_string();
         }
+
         if config.port == 0 {
             if let Some(bind_addr) = legacy_bind_addr.as_deref() {
                 if let Some(port) = parse_port(bind_addr) {
                     config.port = port;
                 }
             }
+
             if config.port == 0 {
                 config.port = 3000;
             }
         }
+
         if prev_version < 5 {
             config.quic_enabled = true;
             config.quic_self_signed = true;
         }
+
         if config.quic_port == 0 {
             config.quic_port = config.port.saturating_add(1);
         }
+
         if config.quic_cert_path.trim().is_empty() {
             config.quic_cert_path = "quic_cert.pem".to_string();
         }
+
         if config.quic_key_path.trim().is_empty() {
             config.quic_key_path = "quic_key.pem".to_string();
         }
+
         normalize_music_roots(&mut config);
         config.bind_addr = normalize_bind_addr(legacy_bind_addr);
-        validate_ports(config.port, config.admin_port, config.quic_port)
-            .map_err(ConfigError::InvalidPorts)?;
+        validate_ports(config.port, config.admin_port, config.quic_port).map_err(ConfigError::InvalidPorts)?;
         validate_backup_limits(&config).map_err(ConfigError::InvalidBackupLimits)?;
         validate_download_limits(&config).map_err(ConfigError::InvalidResources)?;
-        config
-            .resources
-            .validate()
-            .map_err(ConfigError::InvalidResources)?;
+        config.resources.validate().map_err(ConfigError::InvalidResources)?;
         config.admin_bind_addr = parse_admin_bind_addr(&config.admin_bind_addr)
             .map_err(ConfigError::InvalidAdminBind)?
             .to_string();
@@ -370,26 +362,25 @@ pub fn load_or_create_config(path: &Path) -> Result<(ServerConfig, bool), Config
 
     let config = ServerConfig::default();
     save_config(path, &config)?;
+
     Ok((config, true))
 }
 
 pub fn save_config(path: &Path, config: &ServerConfig) -> Result<(), ConfigError> {
-    config
-        .resources
-        .validate()
-        .map_err(ConfigError::InvalidResources)?;
+    config.resources.validate().map_err(ConfigError::InvalidResources)?;
     validate_backup_limits(config).map_err(ConfigError::InvalidBackupLimits)?;
     validate_download_limits(config).map_err(ConfigError::InvalidResources)?;
-    validate_ports(config.port, config.admin_port, config.quic_port)
-        .map_err(ConfigError::InvalidPorts)?;
+    validate_ports(config.port, config.admin_port, config.quic_port).map_err(ConfigError::InvalidPorts)?;
     parse_admin_bind_addr(&config.admin_bind_addr).map_err(ConfigError::InvalidAdminBind)?;
     if let Some(parent) = path.parent() {
         if !parent.as_os_str().is_empty() {
             fs::create_dir_all(parent)?;
         }
     }
+
     let contents = serde_yaml::to_string(config)?;
     fs::write(path, contents)?;
+
     Ok(())
 }
 
@@ -401,6 +392,7 @@ pub(crate) fn normalize_music_roots(config: &mut ServerConfig) {
         if path.is_empty() {
             continue;
         }
+
         roots.push(MusicRootConfig {
             id: root.id.trim().to_string(),
             path: path.to_string(),
@@ -430,6 +422,7 @@ pub(crate) fn normalize_music_roots(config: &mut ServerConfig) {
         } else {
             root.id = id;
         }
+
         if !root.id.is_empty() {
             seen.insert(root.id.clone());
         }
@@ -454,6 +447,7 @@ pub fn resolve_path(config_path: &Path, value: &str) -> PathBuf {
     if raw.is_absolute() {
         return raw;
     }
+
     let base = config_path
         .parent()
         .filter(|p| !p.as_os_str().is_empty())
@@ -461,19 +455,18 @@ pub fn resolve_path(config_path: &Path, value: &str) -> PathBuf {
     base.join(raw)
 }
 
-pub fn resolve_music_roots(
-    config_path: &Path,
-    roots: &[MusicRootConfig],
-) -> Vec<library::LibraryRoot> {
+pub fn resolve_music_roots(config_path: &Path, roots: &[MusicRootConfig]) -> Vec<library::LibraryRoot> {
     let mut out = Vec::new();
     for root in roots {
         let trimmed = root.path.trim();
         if trimmed.is_empty() {
             continue;
         }
+
         let resolved = resolve_path(config_path, trimmed);
         out.push(library::LibraryRoot::new(root.id.clone(), resolved));
     }
+
     out
 }
 
@@ -498,9 +491,7 @@ fn source_id_suffix() -> u128 {
 }
 
 pub fn bind_target(bind_addr: Option<&str>, port: u16) -> String {
-    let host = bind_addr
-        .and_then(normalize_bind_addr_str)
-        .unwrap_or_else(|| "0.0.0.0".to_string());
+    let host = bind_addr.and_then(normalize_bind_addr_str).unwrap_or_else(|| "0.0.0.0".to_string());
     format_bind_target(&host, port)
 }
 
@@ -517,31 +508,34 @@ fn split_bind_addr(value: &str) -> (Option<String>, Option<u16>) {
     if trimmed.is_empty() {
         return (None, None);
     }
+
     if let Ok(addr) = trimmed.parse::<SocketAddr>() {
         return (Some(addr.ip().to_string()), Some(addr.port()));
     }
-    if let Some(host) = trimmed
-        .strip_prefix('[')
-        .and_then(|value| value.strip_suffix(']'))
-        .map(str::trim)
-    {
+
+    if let Some(host) = trimmed.strip_prefix('[').and_then(|value| value.strip_suffix(']')).map(str::trim) {
         if host.is_empty() {
             return (None, None);
         }
+
         return (Some(host.to_string()), None);
     }
+
     if trimmed.matches(':').count() > 1 {
         return (Some(trimmed.to_string()), None);
     }
+
     if let Some((host, port)) = trimmed.rsplit_once(':') {
         if let Ok(port) = port.trim().parse::<u16>() {
             let host = host.trim();
             if host.is_empty() {
                 return (None, Some(port));
             }
+
             return (Some(host.to_string()), Some(port));
         }
     }
+
     (Some(trimmed.to_string()), None)
 }
 
@@ -558,19 +552,17 @@ fn format_bind_target(host: &str, port: u16) -> String {
 #[cfg(test)]
 mod tests {
     use super::{
-        bind_target, load_or_create_config, normalize_music_roots, parse_port, save_config,
-        split_bind_addr, validate_ports, ConfigError, MusicRootConfig, ServerConfig,
+        bind_target, load_or_create_config, normalize_music_roots, parse_port, save_config, split_bind_addr, validate_ports, ConfigError,
+        MusicRootConfig, ServerConfig,
     };
 
     #[test]
     fn client_migration_requires_an_explicit_configuration_opt_in() {
         let legacy: ServerConfig = serde_yaml::from_str("quic_enabled: true\n").unwrap();
         assert!(!legacy.quic_allow_client_migration);
-        let enabled: ServerConfig =
-            serde_yaml::from_str("quic_allow_client_migration: true\n").unwrap();
+        let enabled: ServerConfig = serde_yaml::from_str("quic_allow_client_migration: true\n").unwrap();
         assert!(enabled.quic_allow_client_migration);
-        let round_trip: ServerConfig =
-            serde_yaml::from_str(&serde_yaml::to_string(&enabled).unwrap()).unwrap();
+        let round_trip: ServerConfig = serde_yaml::from_str(&serde_yaml::to_string(&enabled).unwrap()).unwrap();
         assert!(round_trip.quic_allow_client_migration);
     }
 
@@ -578,10 +570,7 @@ mod tests {
 
     impl TemporaryConfig {
         fn new() -> Self {
-            Self(std::env::temp_dir().join(format!(
-                "phonolite-config-test-{}.yaml",
-                uuid::Uuid::new_v4()
-            )))
+            Self(std::env::temp_dir().join(format!("phonolite-config-test-{}.yaml", uuid::Uuid::new_v4())))
         }
     }
 
@@ -628,26 +617,18 @@ mod tests {
                 metadata_backup_max_manifest_mib: manifest,
                 ..ServerConfig::default()
             };
-            assert!(matches!(
-                save_config(&file.0, &invalid),
-                Err(ConfigError::InvalidBackupLimits(_))
-            ));
+            assert!(matches!(save_config(&file.0, &invalid), Err(ConfigError::InvalidBackupLimits(_))));
         }
+
         for (archive, expanded) in [(0, 1), (1, 0), (u64::MAX, 1), (1, u64::MAX)] {
             let invalid = ServerConfig {
                 metadata_backup_max_archive_mib: archive,
                 metadata_backup_max_expanded_mib: expanded,
                 ..ServerConfig::default()
             };
-            assert!(matches!(
-                save_config(&file.0, &invalid),
-                Err(ConfigError::InvalidBackupLimits(_))
-            ));
+            assert!(matches!(save_config(&file.0, &invalid), Err(ConfigError::InvalidBackupLimits(_))));
             std::fs::write(&file.0, serde_yaml::to_string(&invalid).unwrap()).unwrap();
-            assert!(matches!(
-                load_or_create_config(&file.0),
-                Err(ConfigError::InvalidBackupLimits(_))
-            ));
+            assert!(matches!(load_or_create_config(&file.0), Err(ConfigError::InvalidBackupLimits(_))));
         }
     }
 
@@ -659,12 +640,7 @@ mod tests {
             for (port, admin_port, quic_port, message) in [
                 (3000, 3000, 3001, "port must be different from admin_port"),
                 (3000, 3002, 3000, "quic_port must be different from port"),
-                (
-                    3000,
-                    3001,
-                    3001,
-                    "quic_port must be different from admin_port",
-                ),
+                (3000, 3001, 3001, "quic_port must be different from admin_port"),
                 (3000, 3000, 3000, "quic_port must be different from port"),
             ] {
                 let config = ServerConfig {
@@ -706,24 +682,14 @@ mod tests {
         save_config(&file.0, &config).unwrap();
         let (loaded, created) = load_or_create_config(&file.0).unwrap();
         assert!(!created);
-        assert_eq!(
-            (loaded.port, loaded.admin_port, loaded.quic_port),
-            (1, u16::MAX, 3000)
-        );
+        assert_eq!((loaded.port, loaded.admin_port, loaded.quic_port), (1, u16::MAX, 3000));
     }
 
     #[test]
     fn admin_bind_addresses_are_validated_on_load_and_save() {
         let file = TemporaryConfig::new();
         let valid = serde_yaml::to_string(&ServerConfig::default()).unwrap();
-        for address in [
-            "127.0.0.1",
-            "192.168.1.10",
-            " 0.0.0.0 ",
-            "::1",
-            "::",
-            "fd00::10",
-        ] {
+        for address in ["127.0.0.1", "192.168.1.10", " 0.0.0.0 ", "::1", "::", "fd00::10"] {
             let config = ServerConfig {
                 admin_bind_addr: address.into(),
                 ..ServerConfig::default()
@@ -732,6 +698,7 @@ mod tests {
             let (loaded, _) = load_or_create_config(&file.0).unwrap();
             assert_eq!(loaded.admin_bind_addr, address.trim());
         }
+
         for address in [
             "",
             "example.invalid",
@@ -748,18 +715,12 @@ mod tests {
             };
             std::fs::write(&file.0, serde_yaml::to_string(&config).unwrap()).unwrap();
             assert!(
-                matches!(
-                    load_or_create_config(&file.0),
-                    Err(ConfigError::InvalidAdminBind(_))
-                ),
+                matches!(load_or_create_config(&file.0), Err(ConfigError::InvalidAdminBind(_))),
                 "{address}"
             );
             std::fs::write(&file.0, &valid).unwrap();
             assert!(
-                matches!(
-                    save_config(&file.0, &config),
-                    Err(ConfigError::InvalidAdminBind(_))
-                ),
+                matches!(save_config(&file.0, &config), Err(ConfigError::InvalidAdminBind(_))),
                 "{address}"
             );
             assert_eq!(std::fs::read_to_string(&file.0).unwrap(), valid);
@@ -776,10 +737,7 @@ mod tests {
     #[test]
     fn parse_legacy_ipv4_bind_addr() {
         assert_eq!(parse_port("127.0.0.1:9000"), Some(9000));
-        assert_eq!(
-            split_bind_addr("127.0.0.1:9000").0.as_deref(),
-            Some("127.0.0.1")
-        );
+        assert_eq!(split_bind_addr("127.0.0.1:9000").0.as_deref(), Some("127.0.0.1"));
     }
 
     #[test]

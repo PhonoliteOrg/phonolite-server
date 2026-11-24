@@ -4,10 +4,7 @@ use support::{assert_contains_all, read_repo_file, read_repo_files};
 
 #[test]
 fn main_bootstrap_wires_startup_state_and_http_stack() {
-    let main_rs = read_repo_files(&[
-        "crates/server/src/main.rs",
-        "crates/server/src/performance.rs",
-    ]);
+    let main_rs = read_repo_files(&["crates/server/src/main.rs", "crates/server/src/performance.rs"]);
 
     assert_contains_all(
         &main_rs,
@@ -33,20 +30,14 @@ fn main_bootstrap_wires_startup_state_and_http_stack() {
         ],
     );
     assert!(
-        main_rs
-            .find("std::env::var(\"PHONOLITE_START_DELAY_MS\")")
-            .unwrap()
-            < main_rs.find("Library::open_db_with_cache(").unwrap(),
+        main_rs.find("std::env::var(\"PHONOLITE_START_DELAY_MS\")").unwrap() < main_rs.find("Library::open_db_with_cache(").unwrap(),
         "a replacement process must wait before acquiring database locks"
     );
 }
 
 #[test]
 fn main_handles_music_root_state_quic_launch_and_graceful_shutdown() {
-    let main_rs = read_repo_files(&[
-        "crates/server/src/main.rs",
-        "crates/server/src/process_control.rs",
-    ]);
+    let main_rs = read_repo_files(&["crates/server/src/main.rs", "crates/server/src/process_control.rs"]);
 
     assert_contains_all(
         &main_rs,

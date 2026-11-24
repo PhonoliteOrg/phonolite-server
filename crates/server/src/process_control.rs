@@ -1,9 +1,12 @@
 //! Process restart and shutdown-signal handling.
-use crate::shutdown::Shutdown;
+
 use std::ffi::OsString;
 use std::process::Command;
 use std::time::Duration;
+
 use tracing::{info, warn};
+
+use crate::shutdown::Shutdown;
 
 pub fn spawn_restart() -> Result<(), String> {
     let exe = std::env::current_exe().map_err(|err| err.to_string())?;
@@ -13,11 +16,14 @@ pub fn spawn_restart() -> Result<(), String> {
     #[cfg(unix)]
     {
         use std::os::unix::process::CommandExt;
+
         return Err(command.exec().to_string());
     }
+
     #[cfg(not(unix))]
     {
         command.spawn().map_err(|err| err.to_string())?;
+
         Ok(())
     }
 }
@@ -51,10 +57,7 @@ impl Drop for SignalListener {
     }
 }
 
-fn monitor_signal(
-    shutdown: Shutdown,
-    signal: impl std::future::Future<Output = ()> + Send + 'static,
-) -> SignalListener {
+fn monitor_signal(shutdown: Shutdown, signal: impl std::future::Future<Output = ()> + Send + 'static) -> SignalListener {
     SignalListener(tokio::spawn(async move {
         signal.await;
         info!("Shutdown signal received; stopping listeners and background work.");
@@ -66,6 +69,7 @@ pub(crate) fn listen_for_shutdown(shutdown: Shutdown) -> std::io::Result<SignalL
     #[cfg(unix)]
     {
         use tokio::signal::unix::{signal, SignalKind};
+
         let mut term = signal(SignalKind::terminate())?;
         let mut interrupt = signal(SignalKind::interrupt())?;
         return Ok(monitor_signal(shutdown, async move {
@@ -95,9 +99,8 @@ mod tests {
         let shutdown = Shutdown::new();
         after_response(shutdown.clone(), true);
         assert!(!shutdown.is_cancelled());
-        tokio::time::timeout(Duration::from_secs(1), shutdown.cancelled())
-            .await
-            .unwrap();
+        tokio::time::timeout(Duration::from_secs(1), shutdown.cancelled()).await.unwrap();
+
         assert!(shutdown.restart_requested());
         assert!(shutdown.drain(Duration::from_secs(1)).await);
     }
@@ -122,10 +125,7 @@ mod tests {
         assert!(shutdown.drain(Duration::from_secs(1)).await);
         assert!(shutdown.restart_requested());
         signal.send(()).unwrap();
-        tokio::time::timeout(Duration::from_secs(1), &mut listener.0)
-            .await
-            .unwrap()
-            .unwrap();
+        tokio::time::timeout(Duration::from_secs(1), &mut listener.0).await.unwrap().unwrap();
         assert!(!shutdown.restart_requested());
     }
 }

@@ -1,31 +1,20 @@
 //! Response parity against the pre-batching catalogue projection.
+
 use super::*;
 
-fn legacy_album_views(
-    library: &::library::Library,
-    albums: Vec<Album>,
-) -> Result<Vec<AlbumView>, String> {
-    let album_ids = albums
-        .iter()
-        .map(|album| album.id.clone())
-        .collect::<Vec<_>>();
-    let track_counts = library
-        .album_track_counts(&album_ids)
-        .map_err(|err| err.to_string())?;
+fn legacy_album_views(library: &::library::Library, albums: Vec<Album>) -> Result<Vec<AlbumView>, String> {
+    let album_ids = albums.iter().map(|album| album.id.clone()).collect::<Vec<_>>();
+    let track_counts = library.album_track_counts(&album_ids).map_err(|err| err.to_string())?;
     let artist_ids = albums
         .iter()
         .flat_map(|album| album.all_artist_ids().iter().cloned())
         .collect::<HashSet<_>>();
-    let artist_names = library
-        .artist_name_map(&artist_ids)
-        .map_err(|err| err.to_string())?;
+    let artist_names = library.artist_name_map(&artist_ids).map_err(|err| err.to_string())?;
 
     Ok(albums
         .into_iter()
         .map(|album| {
-            let credits = library
-                .album_credits(&album.id)
-                .map_err(|err| err.to_string())?;
+            let credits = library.album_credits(&album.id).map_err(|err| err.to_string())?;
             Ok(album_view(album, &track_counts, &artist_names, credits))
         })
         .collect::<Result<Vec<_>, String>>()?)
@@ -37,48 +26,21 @@ fn legacy_track_views(
     liked_set: &HashSet<String>,
     playlist_set: &HashSet<String>,
 ) -> Result<Vec<TrackView>, String> {
-    let artist_ids = tracks
-        .iter()
-        .map(|track| track.artist_id.clone())
-        .collect::<HashSet<_>>();
-    let album_ids = tracks
-        .iter()
-        .map(|track| track.album_id.clone())
-        .collect::<HashSet<_>>();
-    let artist_names = library
-        .artist_name_map(&artist_ids)
-        .map_err(|err| err.to_string())?;
-    let album_titles = library
-        .album_title_map(&album_ids)
-        .map_err(|err| err.to_string())?;
+    let artist_ids = tracks.iter().map(|track| track.artist_id.clone()).collect::<HashSet<_>>();
+    let album_ids = tracks.iter().map(|track| track.album_id.clone()).collect::<HashSet<_>>();
+    let artist_names = library.artist_name_map(&artist_ids).map_err(|err| err.to_string())?;
+    let album_titles = library.album_title_map(&album_ids).map_err(|err| err.to_string())?;
     let mut album_genres = HashMap::new();
     let mut artist_genres = HashMap::new();
 
     Ok(tracks
         .iter()
         .map(|track| {
-            let credits = library
-                .track_credits(&track.id)
-                .map_err(|err| err.to_string())?;
-            let headlines = credits
-                .credits
-                .iter()
-                .filter(|credit| is_track_artist(&credit.role))
-                .collect::<Vec<_>>();
-            let genres = legacy_track_genres(
-                library,
-                track,
-                &headlines,
-                &mut album_genres,
-                &mut artist_genres,
-            )?;
-            let listening_genres = legacy_listening_track_genres(
-                library,
-                track,
-                &headlines,
-                &mut album_genres,
-                &mut artist_genres,
-            )?;
+            let credits = library.track_credits(&track.id).map_err(|err| err.to_string())?;
+            let headlines = credits.credits.iter().filter(|credit| is_track_artist(&credit.role)).collect::<Vec<_>>();
+            let genres = legacy_track_genres(library, track, &headlines, &mut album_genres, &mut artist_genres)?;
+            let listening_genres = legacy_listening_track_genres(library, track, &headlines, &mut album_genres, &mut artist_genres)?;
+
             Ok(TrackView {
                 id: track.id.clone(),
                 title: track.title.clone(),
@@ -90,19 +52,10 @@ fn legacy_track_views(
                 } else {
                     credits.display_name.clone()
                 },
-                album: album_titles
-                    .get(&track.album_id)
-                    .cloned()
-                    .unwrap_or_else(|| "Unknown Album".to_string()),
+                album: album_titles.get(&track.album_id).cloned().unwrap_or_else(|| "Unknown Album".to_string()),
                 artist_id: track.artist_id.clone(),
-                artist_ids: headlines
-                    .iter()
-                    .map(|credit| credit.artist_id.clone())
-                    .collect(),
-                artist_names: headlines
-                    .iter()
-                    .map(|credit| credit.credited_name.clone())
-                    .collect(),
+                artist_ids: headlines.iter().map(|credit| credit.artist_id.clone()).collect(),
+                artist_names: headlines.iter().map(|credit| credit.credited_name.clone()).collect(),
                 artist_credits: credits.credits,
                 album_id: track.album_id.clone(),
                 duration_ms: track.duration_ms,
@@ -128,19 +81,18 @@ fn legacy_track_genres(
     if !own.is_empty() {
         return Ok(own);
     }
+
     // Provider enrichment can arrive after indexing. Project the current album
     // metadata for untagged songs without copying every album genre onto tags.
     let genres = legacy_cached_album_genres(library, &track.album_id, album_cache)?;
     if !genres.is_empty() {
         return Ok(genres.clone());
     }
+
     let performer_ids = if performers.is_empty() {
         vec![track.artist_id.as_str()]
     } else {
-        performers
-            .iter()
-            .map(|credit| credit.artist_id.as_str())
-            .collect()
+        performers.iter().map(|credit| credit.artist_id.as_str()).collect()
     };
     let mut genres = Vec::new();
     for id in performer_ids {
@@ -152,8 +104,10 @@ fn legacy_track_genres(
                 .unwrap_or_default();
             artist_cache.insert(id.to_string(), values);
         }
+
         genres.extend(artist_cache.get(id).into_iter().flatten().cloned());
     }
+
     Ok(genre_labels(&genres))
 }
 
@@ -172,6 +126,7 @@ fn legacy_listening_track_genres(
     if !genres.is_empty() {
         return Ok(genres.clone());
     }
+
     legacy_track_genres(library, track, performers, album_cache, artist_cache)
 }
 
@@ -188,6 +143,7 @@ fn legacy_cached_album_genres<'a>(
             .unwrap_or_default();
         album_cache.insert(album_id.to_string(), genres);
     }
+
     Ok(&album_cache[album_id])
 }
 
@@ -200,9 +156,10 @@ fn genre_labels(values: &[String]) -> Vec<String> {
         .collect()
 }
 
+use std::{fs, path::PathBuf, sync::Arc};
+
 use common::{Artist, Codec, Track};
 use redb::{Database, TableDefinition};
-use std::{fs, path::PathBuf, sync::Arc};
 
 const ARTISTS: TableDefinition<&str, &[u8]> = TableDefinition::new("artists");
 const ALBUMS: TableDefinition<&str, &[u8]> = TableDefinition::new("albums");
@@ -210,10 +167,10 @@ const TRACKS: TableDefinition<&str, &[u8]> = TableDefinition::new("tracks");
 const ALBUM_TRACKS: TableDefinition<&str, &[u8]> = TableDefinition::new("album_tracks");
 const ALBUM_CREDITS: TableDefinition<&str, &[u8]> = TableDefinition::new("album_credits_v1");
 const TRACK_CREDITS: TableDefinition<&str, &[u8]> = TableDefinition::new("track_credits_v1");
-const DISPLAY_RESOLUTIONS: TableDefinition<&str, &[u8]> =
-    TableDefinition::new("display_credit_resolutions_v1");
+const DISPLAY_RESOLUTIONS: TableDefinition<&str, &[u8]> = TableDefinition::new("display_credit_resolutions_v1");
 
 struct Directory(PathBuf);
+
 impl Drop for Directory {
     fn drop(&mut self) {
         let _ = fs::remove_dir_all(&self.0);
@@ -229,32 +186,19 @@ struct Fixture {
     _directory: Directory,
 }
 
-fn insert_raw(
-    database: &Database,
-    definition: TableDefinition<&str, &[u8]>,
-    id: &str,
-    bytes: &[u8],
-) {
+fn insert_raw(database: &Database, definition: TableDefinition<&str, &[u8]>, id: &str, bytes: &[u8]) {
     let write = database.begin_write().unwrap();
+
     {
         let mut table = write.open_table(definition).unwrap();
         table.insert(id, bytes).unwrap();
     }
+
     write.commit().unwrap();
 }
 
-fn insert<T: Serialize>(
-    database: &Database,
-    definition: TableDefinition<&str, &[u8]>,
-    id: &str,
-    value: &T,
-) {
-    insert_raw(
-        database,
-        definition,
-        id,
-        &bincode::serialize(value).unwrap(),
-    );
+fn insert<T: Serialize>(database: &Database, definition: TableDefinition<&str, &[u8]>, id: &str, value: &T) {
+    insert_raw(database, definition, id, &bincode::serialize(value).unwrap());
 }
 
 fn credit(id: &str, name: &str, role: &str) -> ArtistCredit {
@@ -311,9 +255,7 @@ fn fixture() -> Fixture {
     fs::create_dir_all(&directory.0).unwrap();
     let database = ::library::Library::open_db(&directory.0.join("library.redb")).unwrap();
     // Empty roots initialize the real schema without parsers, workers or media.
-    let library = ::library::Library::load_or_scan_with_db(Vec::new(), Arc::clone(&database))
-        .unwrap()
-        .0;
+    let library = ::library::Library::load_or_scan_with_db(Vec::new(), Arc::clone(&database)).unwrap().0;
     for (id, name, genres) in [
         ("primary", "Catalog Primary", vec!["ambient"]),
         ("guest", "Guest β", vec!["r&b", "edm", "R&B"]),
@@ -332,14 +274,10 @@ fn fixture() -> Fixture {
             },
         );
     }
+
     // This artist is referenced by credits but must remain unread when track
     // or album genres already satisfy the existing projection rules.
-    insert_raw(
-        &database,
-        ARTISTS,
-        "corrupt-unused",
-        b"not a serialized artist",
-    );
+    insert_raw(&database, ARTISTS, "corrupt-unused", b"not a serialized artist");
 
     let mut enriched = album("enriched", &[" acid jazz ", "ACID JAZZ", "edm"]);
     enriched.artist_ids = vec!["primary".into(), "guest".into(), "absent-artist".into()];
@@ -352,6 +290,7 @@ fn fixture() -> Fixture {
     for value in [&enriched, &bare] {
         insert(&database, ALBUMS, &value.id, value);
     }
+
     insert(
         &database,
         ALBUM_CREDITS,
@@ -379,13 +318,9 @@ fn fixture() -> Fixture {
     ];
     for value in &tracks {
         insert(&database, TRACKS, &value.id, value);
-        insert_raw(
-            &database,
-            ALBUM_TRACKS,
-            &format!("{}\x1f{}", value.album_id, value.id),
-            &[],
-        );
+        insert_raw(&database, ALBUM_TRACKS, &format!("{}\x1f{}", value.album_id, value.id), &[]);
     }
+
     insert(
         &database,
         TRACK_CREDITS,
@@ -419,6 +354,7 @@ fn fixture() -> Fixture {
             },
         );
     }
+
     Fixture {
         library,
         database,
@@ -428,8 +364,10 @@ fn fixture() -> Fixture {
     }
 }
 
-fn json_result<T: Serialize>(result: Result<T, String>) -> Result<serde_json::Value, String> {
-    result.map(|value| serde_json::to_value(value).unwrap())
+fn json_result<T: Serialize>(result: Result<T, impl std::fmt::Display>) -> Result<serde_json::Value, String> {
+    result
+        .map(|value| serde_json::to_value(value).unwrap())
+        .map_err(|error| error.to_string())
 }
 
 #[test]
@@ -452,10 +390,7 @@ fn catalogue_batch_track_responses_match_previous_reads_for_order_duplicates_and
     ] {
         let actual = build_track_views(&fixture.library, &tracks, &liked, &playlists).unwrap();
         let expected = legacy_track_views(&fixture.library, &tracks, &liked, &playlists).unwrap();
-        assert_eq!(
-            serde_json::to_value(&actual).unwrap(),
-            serde_json::to_value(expected).unwrap()
-        );
+        assert_eq!(serde_json::to_value(&actual).unwrap(), serde_json::to_value(expected).unwrap());
         assert_eq!(
             actual.iter().map(|view| &view.id).collect::<Vec<_>>(),
             tracks.iter().map(|track| &track.id).collect::<Vec<_>>()
@@ -464,16 +399,17 @@ fn catalogue_batch_track_responses_match_previous_reads_for_order_duplicates_and
             assert_eq!(view.liked, liked.contains(&view.id));
             assert_eq!(view.in_playlists, playlists.contains(&view.id));
         }
+
         let tagged = actual.iter().find(|view| view.id == "tagged").unwrap();
+
         assert_eq!(tagged.genres, ["Rock"]);
         assert_eq!(tagged.listening_genres, ["Acid Jazz", "EDM"]);
-        let performer = actual
-            .iter()
-            .find(|view| view.id == "performer-fallback")
-            .unwrap();
+        let performer = actual.iter().find(|view| view.id == "performer-fallback").unwrap();
+
         assert_eq!(performer.genres, ["R&B", "EDM", "Ambient"]);
         assert_eq!(performer.artist_ids, ["guest", "primary"]);
         let unknown = actual.iter().find(|view| view.id == "unknown").unwrap();
+
         assert_eq!(unknown.artist, "Unknown Artist");
         assert_eq!(unknown.album, "Unknown Album");
     }
@@ -490,15 +426,9 @@ fn catalogue_batch_album_responses_match_previous_reads_with_verified_and_legacy
     ];
     let actual = build_album_views(&fixture.library, albums.clone()).unwrap();
     let expected = legacy_album_views(&fixture.library, albums).unwrap();
+    assert_eq!(serde_json::to_value(&actual).unwrap(), serde_json::to_value(expected).unwrap());
     assert_eq!(
-        serde_json::to_value(&actual).unwrap(),
-        serde_json::to_value(expected).unwrap()
-    );
-    assert_eq!(
-        actual
-            .iter()
-            .map(|view| view.id.as_str())
-            .collect::<Vec<_>>(),
+        actual.iter().map(|view| view.id.as_str()).collect::<Vec<_>>(),
         ["absent-album", "enriched", "bare", "enriched"]
     );
     assert_eq!(actual[1].track_count, 3);
@@ -508,12 +438,40 @@ fn catalogue_batch_album_responses_match_previous_reads_with_verified_and_legacy
 }
 
 #[test]
+fn cancelled_album_view_read_returns_the_library_error() {
+    let fixture = fixture();
+    let library = fixture.library.clone().with_cancellable_reads();
+    library.cancellation_flag().store(true, std::sync::atomic::Ordering::Release);
+
+    let result = build_album_views(&library, fixture.albums);
+    assert!(matches!(result, Err(LibraryError::Cancelled)));
+}
+
+#[test]
+fn view_builders_preserve_missing_album_and_library_failures() {
+    let fixture = fixture();
+    let mut track = fixture.tracks[0].clone();
+    track.album_id = "missing-album".into();
+    let empty = HashSet::new();
+
+    let missing = crate::offline_metadata::offline_metadata_for_track(&fixture.library, &track, &empty, &empty);
+    assert!(matches!(missing, Err(LibraryViewError::AlbumNotFound)));
+
+    let library = fixture.library.clone().with_cancellable_reads();
+    library.cancellation_flag().store(true, std::sync::atomic::Ordering::Release);
+    let failed = build_album_view(&library, fixture.albums[0].clone());
+    assert!(matches!(failed, Err(LibraryViewError::Library(LibraryError::Cancelled))));
+}
+
+#[test]
 fn catalogue_batch_responses_preserve_missing_credit_tables_and_empty_inputs() {
     let fixture = fixture();
     let write = fixture.database.begin_write().unwrap();
     write.delete_table(TRACK_CREDITS).unwrap();
     write.delete_table(ALBUM_CREDITS).unwrap();
+
     write.commit().unwrap();
+
     let empty = HashSet::new();
     for tracks in [&fixture.tracks[..], &[]] {
         assert_eq!(
@@ -521,6 +479,7 @@ fn catalogue_batch_responses_preserve_missing_credit_tables_and_empty_inputs() {
             json_result(legacy_track_views(&fixture.library, tracks, &empty, &empty))
         );
     }
+
     for albums in [fixture.albums.clone(), Vec::new()] {
         assert_eq!(
             json_result(build_album_views(&fixture.library, albums.clone())),
@@ -554,23 +513,21 @@ fn catalogue_batch_responses_preserve_verified_display_credit_joining() {
     for credit in &mut source.credits {
         credit.source = "local_tags".into();
     }
+
     let mut resolved = source.clone();
     resolved.credits[0].join_phrase = " and ".into();
     resolved.credits[1].credited_name = "the Guest β".into();
-    insert(
-        &fixture.database,
-        DISPLAY_RESOLUTIONS,
-        &source.display_name.to_lowercase(),
-        &resolved,
-    );
+    insert(&fixture.database, DISPLAY_RESOLUTIONS, &source.display_name.to_lowercase(), &resolved);
     insert(&fixture.database, TRACK_CREDITS, "tagged", &source);
     for credit in &mut source.credits {
         credit.role = "album_artist".into();
     }
+
     insert(&fixture.database, ALBUM_CREDITS, "enriched", &source);
     let empty = HashSet::new();
     let tracks = &fixture.tracks[..1];
     let actual = build_track_views(&fixture.library, tracks, &empty, &empty).unwrap();
+
     assert_eq!(actual[0].artist, "Catalog Primary and the Guest β");
     assert_eq!(
         serde_json::to_value(actual).unwrap(),
@@ -578,6 +535,7 @@ fn catalogue_batch_responses_preserve_verified_display_credit_joining() {
     );
     let albums = fixture.albums[..1].to_vec();
     let actual = build_album_views(&fixture.library, albums.clone()).unwrap();
+
     assert_eq!(actual[0].artist_name, "Catalog Primary and the Guest β");
     assert_eq!(
         serde_json::to_value(actual).unwrap(),

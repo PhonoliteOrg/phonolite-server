@@ -47,14 +47,12 @@ pub struct PlaylistTracksRequest {
     pub track_ids: Vec<String>,
 }
 
-pub async fn list_playlists(
-    State(state): State<AppState>,
-    Extension(ctx): Extension<AuthContext>,
-) -> JsonResult<Vec<VersionedPlaylist>> {
+pub async fn list_playlists(State(state): State<AppState>, Extension(ctx): Extension<AuthContext>) -> JsonResult<Vec<VersionedPlaylist>> {
     let playlists = state
         .user_data
         .collection_snapshot(&ctx.user.id)
         .map_err(|err| json_error(StatusCode::INTERNAL_SERVER_ERROR, format!("{:?}", err)))?;
+
     Ok(Json(playlists.playlists))
 }
 
@@ -65,12 +63,11 @@ pub async fn create_playlist(
 ) -> JsonResult<VersionedPlaylist> {
     ensure_mutation_running(&state)?;
     let user_id = ctx.user.id.clone();
+
     if payload.name.trim().is_empty() {
-        return Err(json_error(
-            StatusCode::BAD_REQUEST,
-            "name is required".to_string(),
-        ));
+        return Err(json_error(StatusCode::BAD_REQUEST, "name is required".to_string()));
     }
+
     let playlist = commit_user_data(&state, "playlist_create", move |store| {
         store.create_playlist(
             &ctx.user.id,
@@ -104,10 +101,7 @@ pub async fn update_playlist(
     .await?;
     match updated {
         Some(playlist) => playlist_response(&state, &user_id, playlist),
-        None => Err(json_error(
-            StatusCode::NOT_FOUND,
-            "playlist not found".to_string(),
-        )),
+        None => Err(json_error(StatusCode::NOT_FOUND, "playlist not found".to_string())),
     }
 }
 
@@ -153,17 +147,11 @@ pub async fn delete_playlist(
     AxumPath(playlist_id): AxumPath<String>,
 ) -> JsonResult<()> {
     ensure_mutation_running(&state)?;
-    let deleted = commit_user_data(&state, "playlist_delete", move |store| {
-        store.delete_playlist(&ctx.user.id, &playlist_id)
-    })
-    .await?;
+    let deleted = commit_user_data(&state, "playlist_delete", move |store| store.delete_playlist(&ctx.user.id, &playlist_id)).await?;
     if deleted {
         Ok(Json(()))
     } else {
-        Err(json_error(
-            StatusCode::NOT_FOUND,
-            "playlist not found".to_string(),
-        ))
+        Err(json_error(StatusCode::NOT_FOUND, "playlist not found".to_string()))
     }
 }
 
@@ -172,16 +160,12 @@ pub async fn get_playlist_cover(
     Extension(ctx): Extension<AuthContext>,
     AxumPath(playlist_id): AxumPath<String>,
 ) -> Response {
-    match state
-        .user_data
-        .get_playlist_image(&ctx.user.id, &playlist_id)
-    {
+    match state.user_data.get_playlist_image(&ctx.user.id, &playlist_id) {
         Ok(Some(image)) => {
             let mut response = cover_response(image.bytes, &image.content_type);
-            response.headers_mut().insert(
-                header::CACHE_CONTROL,
-                HeaderValue::from_static("private, no-store"),
-            );
+            response
+                .headers_mut()
+                .insert(header::CACHE_CONTROL, HeaderValue::from_static("private, no-store"));
             response
         }
         Ok(None) => json_error_response(StatusCode::NOT_FOUND, "cover not found"),
@@ -198,18 +182,15 @@ pub async fn upload_playlist_cover(
 ) -> JsonResult<VersionedPlaylist> {
     ensure_mutation_running(&state)?;
     let user_id = ctx.user.id.clone();
+
     if body.is_empty() {
-        return Err(json_error(
-            StatusCode::BAD_REQUEST,
-            "image is required".to_string(),
-        ));
+        return Err(json_error(StatusCode::BAD_REQUEST, "image is required".to_string()));
     }
+
     if body.len() > MAX_PLAYLIST_IMAGE_BYTES {
-        return Err(json_error(
-            StatusCode::PAYLOAD_TOO_LARGE,
-            "playlist image is too large".to_string(),
-        ));
+        return Err(json_error(StatusCode::PAYLOAD_TOO_LARGE, "playlist image is too large".to_string()));
     }
+
     let content_type = match normalize_image_content_type(&headers) {
         Some(content_type) => content_type,
         None => {
@@ -225,10 +206,7 @@ pub async fn upload_playlist_cover(
     .await?;
     match updated {
         Some(playlist) => playlist_response(&state, &user_id, playlist),
-        None => Err(json_error(
-            StatusCode::NOT_FOUND,
-            "playlist not found".to_string(),
-        )),
+        None => Err(json_error(StatusCode::NOT_FOUND, "playlist not found".to_string())),
     }
 }
 
@@ -245,23 +223,14 @@ pub async fn delete_playlist_cover(
     .await?;
     match updated {
         Some(playlist) => playlist_response(&state, &user_id, playlist),
-        None => Err(json_error(
-            StatusCode::NOT_FOUND,
-            "playlist not found".to_string(),
-        )),
+        None => Err(json_error(StatusCode::NOT_FOUND, "playlist not found".to_string())),
     }
 }
 
-pub async fn add_like(
-    State(state): State<AppState>,
-    Extension(ctx): Extension<AuthContext>,
-    AxumPath(track_id): AxumPath<String>,
-) -> JsonResult<()> {
+pub async fn add_like(State(state): State<AppState>, Extension(ctx): Extension<AuthContext>, AxumPath(track_id): AxumPath<String>) -> JsonResult<()> {
     ensure_mutation_running(&state)?;
-    commit_user_data(&state, "add_like", move |store| {
-        store.add_like(&ctx.user.id, &track_id)
-    })
-    .await?;
+    commit_user_data(&state, "add_like", move |store| store.add_like(&ctx.user.id, &track_id)).await?;
+
     Ok(Json(()))
 }
 
@@ -271,10 +240,8 @@ pub async fn remove_like(
     AxumPath(track_id): AxumPath<String>,
 ) -> JsonResult<()> {
     ensure_mutation_running(&state)?;
-    commit_user_data(&state, "remove_like", move |store| {
-        store.remove_like(&ctx.user.id, &track_id)
-    })
-    .await?;
+    commit_user_data(&state, "remove_like", move |store| store.remove_like(&ctx.user.id, &track_id)).await?;
+
     Ok(Json(()))
 }
 
@@ -284,9 +251,11 @@ pub async fn batch_update_likes(
     Json(payload): Json<BatchLikeRequest>,
 ) -> JsonResult<Vec<LikeStateView>> {
     ensure_mutation_running(&state)?;
+
     if payload.items.is_empty() {
         return Ok(Json(Vec::new()));
     }
+
     let out = commit_user_data(&state, "likes_batch_update", move |store| {
         let items = payload
             .items
@@ -296,6 +265,7 @@ pub async fn batch_update_likes(
                 (!track_id.is_empty()).then_some((track_id, item.liked, item.updated_at))
             })
             .collect();
+
         Ok(store
             .set_like_states(&ctx.user.id, items)?
             .into_iter()
@@ -303,21 +273,14 @@ pub async fn batch_update_likes(
             .collect())
     })
     .await?;
+
     Ok(Json(out))
 }
 
-fn playlist_response(
-    state: &AppState,
-    user_id: &str,
-    playlist: Playlist,
-) -> JsonResult<VersionedPlaylist> {
+fn playlist_response(state: &AppState, user_id: &str, playlist: Playlist) -> JsonResult<VersionedPlaylist> {
     // A later concurrent commit may already exist. Return a consistent current
     // playlist/revision pair rather than attaching a newer version to old data.
-    match state
-        .user_data
-        .versioned_playlist(user_id, &playlist.id)
-        .map_err(user_data_error)?
-    {
+    match state.user_data.versioned_playlist(user_id, &playlist.id).map_err(user_data_error)? {
         Some(playlist) => Ok(Json(playlist)),
         None => Err(json_error(StatusCode::NOT_FOUND, "playlist not found")),
     }
@@ -327,6 +290,7 @@ fn user_data_error(err: UserDataError) -> (StatusCode, Json<crate::state::ErrorR
     let status = match err {
         UserDataError::PreconditionRequired => StatusCode::PRECONDITION_REQUIRED,
         UserDataError::PlaylistConflict => StatusCode::CONFLICT,
+        UserDataError::Invalid(_) => StatusCode::BAD_REQUEST,
         _ => StatusCode::INTERNAL_SERVER_ERROR,
     };
     json_error(status, err.to_string())
@@ -357,33 +321,23 @@ fn normalize_image_content_type(headers: &HeaderMap) -> Option<String> {
         "image/gif" => "image/gif",
         _ => return None,
     };
+
     Some(content_type.to_string())
 }
 
 fn normalize_optional_text(value: Option<String>) -> Option<String> {
-    value
-        .map(|value| value.trim().to_string())
-        .filter(|value| !value.is_empty())
+    value.map(|value| value.trim().to_string()).filter(|value| !value.is_empty())
 }
 
-fn ensure_mutation_running(
-    state: &AppState,
-) -> Result<(), (StatusCode, Json<crate::state::ErrorResponse>)> {
+fn ensure_mutation_running(state: &AppState) -> Result<(), (StatusCode, Json<crate::state::ErrorResponse>)> {
     if state.shutdown.is_cancelled() {
-        Err(json_error(
-            StatusCode::SERVICE_UNAVAILABLE,
-            "server shutting down",
-        ))
+        Err(json_error(StatusCode::SERVICE_UNAVAILABLE, "server shutting down"))
     } else {
         Ok(())
     }
 }
 
-async fn commit_user_data<R, F>(
-    state: &AppState,
-    name: &str,
-    work: F,
-) -> Result<R, (StatusCode, Json<crate::state::ErrorResponse>)>
+async fn commit_user_data<R, F>(state: &AppState, name: &str, work: F) -> Result<R, (StatusCode, Json<crate::state::ErrorResponse>)>
 where
     R: Send + 'static,
     F: FnOnce(UserDataStore) -> Result<R, UserDataError> + Send + 'static,
@@ -394,11 +348,6 @@ where
         .shutdown
         .spawn_blocking_commit(name, move || work(store))
         .await
-        .map_err(|err| {
-            json_error(
-                StatusCode::INTERNAL_SERVER_ERROR,
-                format!("user data task failed: {err}"),
-            )
-        })?
+        .map_err(|err| json_error(StatusCode::INTERNAL_SERVER_ERROR, format!("user data task failed: {err}")))?
         .map_err(user_data_error)
 }

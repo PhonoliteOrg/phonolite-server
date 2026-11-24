@@ -3,74 +3,88 @@
 
 use std::time::{Duration, SystemTime};
 
-use crate::config::ServerConfig;
+use crate::config::{MetadataSourceConfig, ServerConfig};
 use crate::external::{self, ExternalConfig, ExternalSource, Provider};
 
 pub(crate) fn external_config_from_settings(config: &ServerConfig) -> Option<ExternalConfig> {
-    let timeout = config.external_metadata_timeout_secs.max(1);
-    let mut sources = Vec::new();
-    for source in &config.external_metadata_sources {
-        if !source.enabled {
-            continue;
-        }
-        match source.provider {
+    let timeout = Duration::from_secs(config.external_metadata_timeout_secs.max(1));
+    let sources: Vec<_> = config
+        .external_metadata_sources
+        .iter()
+        .filter(|source| source.enabled)
+        .filter_map(|source| {
+            // Incomplete persisted settings are skipped when assembling the runtime providers.
+            let input = ProviderInput::validate(source.provider, &source.api_key, &source.user_agent).ok()?;
+            Some(input.external_source(timeout))
+        })
+        .collect();
+
+    (!sources.is_empty()).then_some(ExternalConfig { sources })
+}
+
+#[derive(Debug, PartialEq, Eq, thiserror::Error)]
+pub(crate) enum SourceInputError {
+    #[error("unsupported provider")]
+    UnsupportedProvider,
+    #[error("api key is required")]
+    MissingApiKey,
+    #[error("user agent is required")]
+    MissingUserAgent,
+}
+
+pub(crate) enum ProviderInput<'a> {
+    TheAudioDb { api_key: &'a str },
+    MusicBrainz { user_agent: &'a str },
+}
+
+impl<'a> ProviderInput<'a> {
+    pub(crate) fn parse(name: &str, api_key: &'a str, user_agent: &'a str) -> Result<Self, SourceInputError> {
+        let provider = external::provider_from_str(name).ok_or(SourceInputError::UnsupportedProvider)?;
+        Self::validate(provider, api_key, user_agent)
+    }
+
+    fn validate(provider: Provider, api_key: &'a str, user_agent: &'a str) -> Result<Self, SourceInputError> {
+        match provider {
             Provider::TheAudioDb => {
-                let api_key = source.api_key.trim();
+                let api_key = api_key.trim();
                 if api_key.is_empty() {
-                    continue;
+                    return Err(SourceInputError::MissingApiKey);
                 }
-                sources.push(ExternalSource {
-                    provider: Provider::TheAudioDb,
-                    api_key: Some(api_key.to_string()),
-                    user_agent: None,
-                    timeout: Duration::from_secs(timeout),
-                });
+
+                Ok(Self::TheAudioDb { api_key })
             }
             Provider::MusicBrainz => {
-                let user_agent = source.user_agent.trim();
+                let user_agent = user_agent.trim();
                 if user_agent.is_empty() {
-                    continue;
+                    return Err(SourceInputError::MissingUserAgent);
                 }
-                sources.push(ExternalSource {
-                    provider: Provider::MusicBrainz,
-                    api_key: None,
-                    user_agent: Some(user_agent.to_string()),
-                    timeout: Duration::from_secs(timeout),
-                });
+
+                Ok(Self::MusicBrainz { user_agent })
             }
         }
     }
-    if sources.is_empty() {
-        return None;
-    }
-    Some(ExternalConfig { sources })
-}
 
-pub(crate) fn parse_provider(value: &str) -> Result<Provider, String> {
-    let provider =
-        external::provider_from_str(value).ok_or_else(|| "unsupported provider".to_string())?;
-    Ok(provider)
-}
-
-pub(crate) fn source_fields_from_parts(
-    provider: Provider,
-    api_key: &str,
-    user_agent: &str,
-) -> Result<(String, String), String> {
-    let api_key = api_key.trim();
-    let user_agent = user_agent.trim();
-    match provider {
-        Provider::TheAudioDb => {
-            if api_key.is_empty() {
-                return Err("api key is required".to_string());
-            }
-            Ok((api_key.to_string(), String::new()))
+    fn fields(self) -> (Provider, Option<&'a str>, Option<&'a str>) {
+        match self {
+            Self::TheAudioDb { api_key } => (Provider::TheAudioDb, Some(api_key), None),
+            Self::MusicBrainz { user_agent } => (Provider::MusicBrainz, None, Some(user_agent)),
         }
-        Provider::MusicBrainz => {
-            if user_agent.is_empty() {
-                return Err("user agent is required".to_string());
-            }
-            Ok((String::new(), user_agent.to_string()))
+    }
+
+    pub(crate) fn apply_to(self, config: &mut MetadataSourceConfig) {
+        let (provider, api_key, user_agent) = self.fields();
+        config.provider = provider;
+        config.api_key = api_key.unwrap_or_default().to_owned();
+        config.user_agent = user_agent.unwrap_or_default().to_owned();
+    }
+
+    pub(crate) fn external_source(self, timeout: Duration) -> ExternalSource {
+        let (provider, api_key, user_agent) = self.fields();
+        ExternalSource {
+            provider,
+            api_key: api_key.map(str::to_owned),
+            user_agent: user_agent.map(str::to_owned),
+            timeout,
         }
     }
 }
@@ -85,41 +99,30 @@ pub(crate) fn new_source_id() -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::{external_config_from_settings, parse_provider, source_fields_from_parts};
+    use std::time::Duration;
+
+    use super::{external_config_from_settings, ProviderInput, SourceInputError};
     use crate::config::{MetadataSourceConfig, ServerConfig};
     use crate::external::Provider;
-    use std::time::Duration;
 
     #[test]
     fn metadata_source_aliases_and_validation_preserve_errors_and_provider_fields() {
+        let mut source = MetadataSourceConfig::default();
+        ProviderInput::parse(" MB ", "ignored", " client/1 ").unwrap().apply_to(&mut source);
+        assert_eq!(source.provider, Provider::MusicBrainz);
+        assert_eq!((source.api_key.as_str(), source.user_agent.as_str()), ("", "client/1"));
+        ProviderInput::parse(" audio_db ", " key ", "ignored").unwrap().apply_to(&mut source);
+        assert_eq!(source.provider, Provider::TheAudioDb);
+        assert_eq!((source.api_key.as_str(), source.user_agent.as_str()), ("key", ""));
         assert!(matches!(
-            parse_provider(" MB ").unwrap(),
-            Provider::MusicBrainz
+            ProviderInput::parse("unknown", "", ""),
+            Err(SourceInputError::UnsupportedProvider)
         ));
         assert!(matches!(
-            parse_provider(" audio_db ").unwrap(),
-            Provider::TheAudioDb
+            ProviderInput::parse("audio_db", " ", "agent"),
+            Err(SourceInputError::MissingApiKey)
         ));
-        assert_eq!(
-            parse_provider("unknown").unwrap_err(),
-            "unsupported provider"
-        );
-        assert_eq!(
-            source_fields_from_parts(Provider::TheAudioDb, " key ", "ignored").unwrap(),
-            ("key".to_string(), String::new())
-        );
-        assert_eq!(
-            source_fields_from_parts(Provider::MusicBrainz, "ignored", " client/1 ").unwrap(),
-            (String::new(), "client/1".to_string())
-        );
-        assert_eq!(
-            source_fields_from_parts(Provider::TheAudioDb, " ", "client/1").unwrap_err(),
-            "api key is required"
-        );
-        assert_eq!(
-            source_fields_from_parts(Provider::MusicBrainz, "key", " ").unwrap_err(),
-            "user agent is required"
-        );
+        assert!(matches!(ProviderInput::parse("mb", "key", " "), Err(SourceInputError::MissingUserAgent)));
     }
 
     #[test]
@@ -160,10 +163,7 @@ mod tests {
         assert!(matches!(mapped.sources[1].provider, Provider::TheAudioDb));
         assert_eq!(mapped.sources[1].api_key.as_deref(), Some("second"));
         assert_eq!(mapped.sources[1].user_agent, None);
-        assert!(mapped
-            .sources
-            .iter()
-            .all(|source| source.timeout == Duration::from_secs(1)));
+        assert!(mapped.sources.iter().all(|source| source.timeout == Duration::from_secs(1)));
     }
 
     #[test]

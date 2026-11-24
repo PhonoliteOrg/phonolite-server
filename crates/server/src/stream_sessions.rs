@@ -63,6 +63,7 @@ impl StreamSessions {
             high_since: None,
         };
         self.inner.write().insert(id, session);
+
         StreamSessionHandle {
             id,
             target_bitrate_bps,
@@ -76,6 +77,7 @@ impl StreamSessions {
         let Some(session) = guard.get_mut(&id) else {
             return;
         };
+
         session.last_seen = now;
 
         if buffer_ms >= UP_SHIFT_MS {
@@ -95,6 +97,7 @@ impl StreamSessions {
                     .target_bitrate_bps
                     .store(session.quality.bitrate_bps(), Ordering::Relaxed);
             }
+
             return;
         }
 

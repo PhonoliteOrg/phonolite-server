@@ -1,4 +1,5 @@
 //! Auto chooses a fixed rendition for each independently encoded time range.
+
 use std::time::{Duration, Instant};
 
 use crate::transcode::{quality_bitrate, TranscodeQuality};
@@ -77,54 +78,50 @@ impl AdaptiveQuality {
         now: Instant,
     ) -> Option<AutoDiagnostic> {
         let report_gap = delivery_metrics
-            && self.last_observed.is_some_and(|previous| {
-                now.saturating_duration_since(previous) > Duration::from_secs(3)
-            });
+            && self
+                .last_observed
+                .is_some_and(|previous| now.saturating_duration_since(previous) > Duration::from_secs(3));
         let was_healthy = self.high_since.is_some();
         if report_gap {
             self.high_since = None;
             self.fast_since = None;
             self.pressure_since = None;
         }
+
         self.last_observed = Some(now);
         let reason = self.evaluate(buffered_ms, target_ms, delivery_metrics, delivery_bps, now);
         if was_healthy && (report_gap || self.high_since.is_none()) {
             self.window_resets = self.window_resets.saturating_add(1);
             self.last_reset_reason = if report_gap { "report_gap" } else { reason };
         }
-        if self.last_diagnostic.is_some_and(|previous| {
-            now.saturating_duration_since(previous) < Duration::from_secs(10)
-        }) {
+
+        if self
+            .last_diagnostic
+            .is_some_and(|previous| now.saturating_duration_since(previous) < Duration::from_secs(10))
+        {
             return None;
         }
+
         self.last_diagnostic = Some(now);
         let higher = match self.quality {
             TranscodeQuality::Low => Some(TranscodeQuality::Medium),
             TranscodeQuality::Medium => Some(TranscodeQuality::High),
             TranscodeQuality::High => None,
         };
+
         Some(AutoDiagnostic {
             reason,
             quality: self.quality,
             upgrade_buffer_ms: target_ms.saturating_sub(3000).clamp(5000, 10000),
             upgrade_bps: higher.map(|quality| u64::from(quality_bitrate(quality)) * 5 / 4),
-            healthy_ms: self
-                .high_since
-                .map_or(0, |since| now.saturating_duration_since(since).as_millis()),
+            healthy_ms: self.high_since.map_or(0, |since| now.saturating_duration_since(since).as_millis()),
             report_gap,
             window_resets: self.window_resets,
             last_reset_reason: self.last_reset_reason,
         })
     }
 
-    fn evaluate(
-        &mut self,
-        buffered_ms: u32,
-        target_ms: u32,
-        delivery_metrics: bool,
-        delivery_bps: Option<u64>,
-        now: Instant,
-    ) -> &'static str {
+    fn evaluate(&mut self, buffered_ms: u32, target_ms: u32, delivery_metrics: bool, delivery_bps: Option<u64>, now: Instant) -> &'static str {
         // Paused/prepared clients intentionally keep a small horizon. This is
         // backpressure, not evidence that their network cannot sustain audio.
         if target_ms < 8000 {
@@ -136,25 +133,23 @@ impl AdaptiveQuality {
             self.last_change = now;
             return "inactive_horizon";
         }
+
         self.active_reported = true;
         self.established |= buffered_ms >= 3000;
         let delivery_bps = delivery_bps.filter(|_| delivery_metrics);
-        let insufficient_delivery =
-            delivery_bps.is_some_and(|rate| rate < u64::from(quality_bitrate(self.quality)));
+        let insufficient_delivery = delivery_bps.is_some_and(|rate| rate < u64::from(quality_bitrate(self.quality)));
         let sustained_pressure = if insufficient_delivery {
             let (since, initial_reserve) = *self.pressure_since.get_or_insert((now, buffered_ms));
-            now.saturating_duration_since(since) >= Duration::from_secs(4)
-                && buffered_ms.saturating_add(500) <= initial_reserve
+            now.saturating_duration_since(since) >= Duration::from_secs(4) && buffered_ms.saturating_add(500) <= initial_reserve
         } else {
             self.pressure_since = None;
             false
         };
+
         if buffered_ms < 3000 || insufficient_delivery {
             self.high_since = None;
             self.fast_since = None;
-            if (buffered_ms < 3000 || sustained_pressure)
-                && now.duration_since(self.last_change) >= Duration::from_secs(5)
-            {
+            if (buffered_ms < 3000 || sustained_pressure) && now.duration_since(self.last_change) >= Duration::from_secs(5) {
                 let lower = match self.quality {
                     TranscodeQuality::High => TranscodeQuality::Medium,
                     _ => TranscodeQuality::Low,
@@ -162,20 +157,15 @@ impl AdaptiveQuality {
                 self.quality = match delivery_bps {
                     // A severe drop can skip Medium rather than spend another
                     // range exhausting the reserve at an unsustainable rate.
-                    Some(rate) if rate < u64::from(quality_bitrate(TranscodeQuality::Medium)) => {
-                        TranscodeQuality::Low
-                    }
+                    Some(rate) if rate < u64::from(quality_bitrate(TranscodeQuality::Medium)) => TranscodeQuality::Low,
                     _ => lower,
                 };
                 self.last_change = now;
                 self.established = true;
                 self.pressure_since = None;
             }
-            return if buffered_ms < 3000 {
-                "low_reserve"
-            } else {
-                "delivery_pressure"
-            };
+
+            return if buffered_ms < 3000 { "low_reserve" } else { "delivery_pressure" };
         }
 
         // Playback must fall below the fetch ceiling to request more audio.
@@ -187,6 +177,7 @@ impl AdaptiveQuality {
             self.fast_since = None;
             return "upgrade_reserve";
         }
+
         let higher = match self.quality {
             TranscodeQuality::Low => TranscodeQuality::Medium,
             TranscodeQuality::Medium => TranscodeQuality::High,
@@ -194,9 +185,7 @@ impl AdaptiveQuality {
         };
         // Old adaptive clients retain their buffer-based policy. A measured
         // client must prove headroom; an absent/stale sample is not fast LTE.
-        if delivery_metrics
-            && !delivery_bps.is_some_and(|rate| rate >= u64::from(quality_bitrate(higher)) * 5 / 4)
-        {
+        if delivery_metrics && !delivery_bps.is_some_and(|rate| rate >= u64::from(quality_bitrate(higher)) * 5 / 4) {
             self.high_since = None;
             self.fast_since = None;
             return if delivery_bps.is_none() {
@@ -205,17 +194,16 @@ impl AdaptiveQuality {
                 "upgrade_headroom"
             };
         }
+
         let since = *self.high_since.get_or_insert(now);
-        let fast = delivery_metrics
-            && delivery_bps.is_some_and(|rate| rate >= u64::from(quality_bitrate(higher)) * 2);
+        let fast = delivery_metrics && delivery_bps.is_some_and(|rate| rate >= u64::from(quality_bitrate(higher)) * 2);
         if fast {
             self.fast_since.get_or_insert(now);
         } else {
             self.fast_since = None;
         }
-        let fast_ready = self
-            .fast_since
-            .is_some_and(|since| now.duration_since(since) >= Duration::from_secs(10));
+
+        let fast_ready = self.fast_since.is_some_and(|since| now.duration_since(since) >= Duration::from_secs(10));
         let healthy_window = Duration::from_secs(if delivery_metrics { 20 } else { 30 });
         if now.duration_since(since) >= healthy_window || fast_ready {
             self.quality = higher;
@@ -224,6 +212,7 @@ impl AdaptiveQuality {
             self.fast_since = None;
             return "upgraded";
         }
+
         "healthy_window"
     }
 }
@@ -236,33 +225,16 @@ mod tests {
     fn diagnostic_is_bounded_without_throttling_quality_decisions() {
         let now = Instant::now();
         let mut auto = AdaptiveQuality::new(now);
-        let initial = auto
-            .observe(8500, 8000, true, Some(1_000_000), now)
-            .unwrap();
+        let initial = auto.observe(8500, 8000, true, Some(1_000_000), now).unwrap();
         assert_eq!(initial.reason, "healthy_window");
         assert_eq!(initial.upgrade_buffer_ms, 5000);
         assert_eq!(initial.upgrade_bps, Some(200_000));
         for second in 1..10 {
-            assert!(auto
-                .observe(
-                    500,
-                    8000,
-                    true,
-                    Some(70_000),
-                    now + Duration::from_secs(second)
-                )
-                .is_none());
+            assert!(auto.observe(500, 8000, true, Some(70_000), now + Duration::from_secs(second)).is_none());
         }
+
         assert_eq!(auto.quality(), TranscodeQuality::Low);
-        let sample = auto
-            .observe(
-                8500,
-                8000,
-                true,
-                Some(1_000_000),
-                now + Duration::from_secs(10),
-            )
-            .unwrap();
+        let sample = auto.observe(8500, 8000, true, Some(1_000_000), now + Duration::from_secs(10)).unwrap();
         assert_eq!(sample.quality, TranscodeQuality::Low);
         assert_eq!(sample.last_reset_reason, "low_reserve");
         assert_eq!(sample.window_resets, 1);
@@ -271,10 +243,7 @@ mod tests {
     #[test]
     fn diagnostic_distinguishes_unavailable_capacity_from_insufficient_headroom() {
         let now = Instant::now();
-        for (rate, reason) in [
-            (None, "missing_delivery_sample"),
-            (Some(190_000), "upgrade_headroom"),
-        ] {
+        for (rate, reason) in [(None, "missing_delivery_sample"), (Some(190_000), "upgrade_headroom")] {
             let mut auto = AdaptiveQuality::new(now);
             let sample = auto.observe(8500, 8000, true, rate, now).unwrap();
             assert_eq!(sample.reason, reason);
@@ -319,14 +288,9 @@ mod tests {
             // Playback consumes some reserve before the next fixed range
             // replenishes it. Crossing below the fetch ceiling is normal.
             let reserve = if second % 5 == 0 { 6500 } else { 8500 };
-            auto.observe(
-                reserve,
-                8000,
-                true,
-                Some(1_000_000),
-                now + Duration::from_secs(second),
-            );
+            auto.observe(reserve, 8000, true, Some(1_000_000), now + Duration::from_secs(second));
         }
+
         assert_eq!(auto.quality(), TranscodeQuality::High);
     }
 
@@ -335,22 +299,10 @@ mod tests {
         let now = Instant::now();
         let mut auto = AdaptiveQuality::new(now);
         auto.observe(2000, 2000, true, None, now + Duration::from_secs(120));
-        auto.observe(
-            2000,
-            8000,
-            true,
-            Some(1_000_000),
-            now + Duration::from_secs(121),
-        );
+        auto.observe(2000, 8000, true, Some(1_000_000), now + Duration::from_secs(121));
         assert_eq!(auto.quality(), TranscodeQuality::Medium);
         // Genuine pressure after the normal grace still lowers the rendition.
-        auto.observe(
-            500,
-            8000,
-            true,
-            Some(75_000),
-            now + Duration::from_secs(126),
-        );
+        auto.observe(500, 8000, true, Some(75_000), now + Duration::from_secs(126));
         assert_eq!(auto.quality(), TranscodeQuality::Low);
     }
 
@@ -392,22 +344,11 @@ mod tests {
         for second in 0..=10 {
             // Content delivery and backpressure can report less than nominal
             // without starving playback. A stable reserve must keep HQ.
-            auto.observe(
-                16000,
-                20000,
-                true,
-                Some(150_000),
-                now + Duration::from_secs(second),
-            );
+            auto.observe(16000, 20000, true, Some(150_000), now + Duration::from_secs(second));
         }
+
         assert_eq!(auto.quality(), TranscodeQuality::High);
-        auto.observe(
-            15000,
-            20000,
-            true,
-            Some(150_000),
-            now + Duration::from_secs(11),
-        );
+        auto.observe(15000, 20000, true, Some(150_000), now + Duration::from_secs(11));
         assert_eq!(auto.quality(), TranscodeQuality::Medium);
         // A real capacity collapse must lower quality before a large reserve empties.
         for second in 12..=16 {
@@ -419,6 +360,7 @@ mod tests {
                 now + Duration::from_secs(second),
             );
         }
+
         assert_eq!(auto.quality(), TranscodeQuality::Low);
     }
 
@@ -429,14 +371,9 @@ mod tests {
         auto.resume(TranscodeQuality::High);
         for second in 0..=60 {
             let rate = if second == 20 { 60_000 } else { 180_000 };
-            auto.observe(
-                7000,
-                8000,
-                true,
-                Some(rate),
-                now + Duration::from_secs(second),
-            );
+            auto.observe(7000, 8000, true, Some(rate), now + Duration::from_secs(second));
         }
+
         assert_eq!(auto.quality(), TranscodeQuality::High);
         // Buffer pressure remains an urgent override, even without a rate sample.
         auto.observe(2000, 8000, true, None, now + Duration::from_secs(61));
@@ -446,22 +383,12 @@ mod tests {
     #[test]
     fn missing_samples_report_gaps_and_pauses_cannot_extend_delivery_pressure() {
         let now = Instant::now();
-        for (target, rate, gap) in [
-            (8000, None, 1),
-            (2000, Some(10_000), 1),
-            (8000, Some(10_000), 10),
-        ] {
+        for (target, rate, gap) in [(8000, None, 1), (2000, Some(10_000), 1), (8000, Some(10_000), 10)] {
             let mut auto = AdaptiveQuality::new(now);
             auto.resume(TranscodeQuality::High);
             auto.observe(8000, 8000, true, Some(10_000), now + Duration::from_secs(5));
             auto.observe(7000, target, true, rate, now + Duration::from_secs(5 + gap));
-            auto.observe(
-                6000,
-                8000,
-                true,
-                Some(10_000),
-                now + Duration::from_secs(6 + gap),
-            );
+            auto.observe(6000, 8000, true, Some(10_000), now + Duration::from_secs(6 + gap));
             assert_eq!(auto.quality(), TranscodeQuality::High);
         }
     }
@@ -472,22 +399,11 @@ mod tests {
         for (rate, window) in [(210_000, 20), (400_000, 10)] {
             let mut auto = AdaptiveQuality::new(now);
             for second in 0..window {
-                auto.observe(
-                    6500,
-                    8000,
-                    true,
-                    Some(rate),
-                    now + Duration::from_secs(second),
-                );
+                auto.observe(6500, 8000, true, Some(rate), now + Duration::from_secs(second));
             }
+
             assert_eq!(auto.quality(), TranscodeQuality::Medium);
-            auto.observe(
-                6500,
-                8000,
-                true,
-                Some(rate),
-                now + Duration::from_secs(window),
-            );
+            auto.observe(6500, 8000, true, Some(rate), now + Duration::from_secs(window));
             assert_eq!(auto.quality(), TranscodeQuality::High);
         }
     }
@@ -497,31 +413,15 @@ mod tests {
         let now = Instant::now();
         let mut auto = AdaptiveQuality::new(now);
         for second in 0..=15 {
-            auto.observe(
-                6500,
-                8000,
-                true,
-                Some(210_000),
-                now + Duration::from_secs(second),
-            );
+            auto.observe(6500, 8000, true, Some(210_000), now + Duration::from_secs(second));
         }
-        auto.observe(
-            6500,
-            8000,
-            true,
-            Some(1_000_000),
-            now + Duration::from_secs(16),
-        );
+
+        auto.observe(6500, 8000, true, Some(1_000_000), now + Duration::from_secs(16));
         assert_eq!(auto.quality(), TranscodeQuality::Medium);
         for second in 17..=20 {
-            auto.observe(
-                6500,
-                8000,
-                true,
-                Some(210_000),
-                now + Duration::from_secs(second),
-            );
+            auto.observe(6500, 8000, true, Some(210_000), now + Duration::from_secs(second));
         }
+
         assert_eq!(auto.quality(), TranscodeQuality::High);
     }
 
@@ -541,17 +441,8 @@ mod tests {
         prepared.observe(2000, 2000, true, None, now);
         prepared.resume_first_active(TranscodeQuality::High, 8000);
         assert_eq!(prepared.quality(), TranscodeQuality::High);
-        prepared.observe(
-            6000,
-            8000,
-            true,
-            Some(200_000),
-            now + Duration::from_secs(2),
-        );
-        assert_eq!(
-            prepared.remembered_quality(8000),
-            Some(TranscodeQuality::High)
-        );
+        prepared.observe(6000, 8000, true, Some(200_000), now + Duration::from_secs(2));
+        assert_eq!(prepared.remembered_quality(8000), Some(TranscodeQuality::High));
         assert!(prepared.remembered_quality(2000).is_none());
     }
 
@@ -561,37 +452,14 @@ mod tests {
         let mut auto = AdaptiveQuality::new(now);
         auto.observe(16_000, 20_000, true, Some(400_000), now);
         auto.observe(16_000, 20_000, true, None, now + Duration::from_secs(29));
-        auto.observe(
-            16_000,
-            20_000,
-            true,
-            Some(400_000),
-            now + Duration::from_secs(30),
-        );
-        auto.observe(
-            16_000,
-            20_000,
-            true,
-            Some(190_000),
-            now + Duration::from_secs(59),
-        );
-        auto.observe(
-            16_000,
-            20_000,
-            true,
-            Some(400_000),
-            now + Duration::from_secs(60),
-        );
+        auto.observe(16_000, 20_000, true, Some(400_000), now + Duration::from_secs(30));
+        auto.observe(16_000, 20_000, true, Some(190_000), now + Duration::from_secs(59));
+        auto.observe(16_000, 20_000, true, Some(400_000), now + Duration::from_secs(60));
         assert_eq!(auto.quality(), TranscodeQuality::Medium);
         for second in 61..=90 {
-            auto.observe(
-                16_000,
-                20_000,
-                true,
-                Some(400_000),
-                now + Duration::from_secs(second),
-            );
+            auto.observe(16_000, 20_000, true, Some(400_000), now + Duration::from_secs(second));
         }
+
         assert_eq!(auto.quality(), TranscodeQuality::High);
     }
 
@@ -601,27 +469,9 @@ mod tests {
         let mut auto = AdaptiveQuality::new(now);
         auto.observe(100, 2000, true, Some(10_000), now + Duration::from_secs(10));
         assert_eq!(auto.quality(), TranscodeQuality::Medium);
-        auto.observe(
-            16_000,
-            20_000,
-            true,
-            Some(400_000),
-            now + Duration::from_secs(11),
-        );
-        auto.observe(
-            5000,
-            5000,
-            true,
-            Some(400_000),
-            now + Duration::from_secs(40),
-        );
-        auto.observe(
-            16_000,
-            20_000,
-            true,
-            Some(400_000),
-            now + Duration::from_secs(41),
-        );
+        auto.observe(16_000, 20_000, true, Some(400_000), now + Duration::from_secs(11));
+        auto.observe(5000, 5000, true, Some(400_000), now + Duration::from_secs(40));
+        auto.observe(16_000, 20_000, true, Some(400_000), now + Duration::from_secs(41));
         assert_eq!(auto.quality(), TranscodeQuality::Medium);
     }
 
@@ -638,23 +488,12 @@ mod tests {
         let now = Instant::now();
         let mut auto = AdaptiveQuality::new(now);
         auto.observe(16_000, 20_000, true, Some(400_000), now);
-        auto.observe(
-            16_000,
-            20_000,
-            true,
-            Some(400_000),
-            now + Duration::from_secs(31),
-        );
+        auto.observe(16_000, 20_000, true, Some(400_000), now + Duration::from_secs(31));
         assert_eq!(auto.quality(), TranscodeQuality::Medium);
         for second in 32..=61 {
-            auto.observe(
-                16_000,
-                20_000,
-                true,
-                Some(400_000),
-                now + Duration::from_secs(second),
-            );
+            auto.observe(16_000, 20_000, true, Some(400_000), now + Duration::from_secs(second));
         }
+
         assert_eq!(auto.quality(), TranscodeQuality::High);
     }
 }

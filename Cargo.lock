@@ -2020,6 +2020,7 @@ dependencies = [
  "sha2",
  "strsim",
  "symphonia",
+ "thiserror 2.0.18",
  "time",
  "tokio",
  "tokio-rustls",

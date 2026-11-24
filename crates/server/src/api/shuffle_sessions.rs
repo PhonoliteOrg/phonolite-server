@@ -1,6 +1,7 @@
 //! Windowed playback over an immutable, account-owned shuffle deck.
 //! Catalog selection and metadata projection run on bounded blocking workers;
 //! request handlers never decode a whole music library on a Tokio worker.
+
 use axum::{
     extract::{Path, Query, State},
     http::StatusCode,
@@ -8,14 +9,13 @@ use axum::{
 };
 use serde::{Deserialize, Serialize};
 
-use crate::http::json_error;
-use crate::shuffle_sessions::{ShufflePageIds, ShuffleSessionError, ShuffleSessionRequest};
-use crate::state::{AppState, AuthContext, JsonResult};
-
 use super::{
     library_or_json_error,
     views::{build_track_views, TrackView},
 };
+use crate::http::json_error;
+use crate::shuffle_sessions::{ShufflePageIds, ShuffleSessionError, ShuffleSessionRequest};
+use crate::state::{AppState, AuthContext, JsonResult};
 
 #[derive(Debug, Deserialize)]
 pub struct ShufflePageQuery {
@@ -49,6 +49,7 @@ pub async fn create_session(
 ) -> JsonResult<ShufflePageResponse> {
     ensure_running(&state)?;
     request.validate().map_err(api_error)?;
+
     if let Some(page) = state
         .shuffle_sessions
         .existing(&ctx.user.id, &request.client_id, &request)
@@ -56,16 +57,13 @@ pub async fn create_session(
     {
         return hydrate_page(state, ctx.user.id, page).await;
     }
+
     let library = library_or_json_error(&state)?;
     // Resolve personal candidates using authenticated ownership, never a user
     // identifier supplied by the caller. No personal candidate cache is shared.
     let mode = request.mode.trim().to_ascii_lowercase();
     let personal_ids = if matches!(mode.as_str(), "liked" | "likes" | "playlist") {
-        let permit = state
-            .shuffle_sessions
-            .acquire_work_permit()
-            .await
-            .map_err(api_error)?;
+        let permit = state.shuffle_sessions.acquire_work_permit().await.map_err(api_error)?;
         let store = state.user_data.clone();
         let user_id = ctx.user.id.clone();
         let playlist_id = request.playlist_id.clone();
@@ -74,23 +72,17 @@ pub async fn create_session(
             .spawn_blocking(move || {
                 let _permit = permit;
                 match mode.as_str() {
-                    "liked" | "likes" => store.list_likes(&user_id).map(Some).map_err(|err| {
-                        ShuffleSessionError::Library(format!("personal data: {err:?}"))
-                    }),
+                    "liked" | "likes" => store
+                        .list_likes(&user_id)
+                        .map(Some)
+                        .map_err(|err| ShuffleSessionError::Library(format!("personal data: {err:?}"))),
                     "playlist" => {
-                        let id =
-                            playlist_id
-                                .filter(|id| !id.trim().is_empty())
-                                .ok_or_else(|| {
-                                    ShuffleSessionError::BadRequest(
-                                        "playlist_id required for shuffle=playlist".into(),
-                                    )
-                                })?;
+                        let id = playlist_id
+                            .filter(|id| !id.trim().is_empty())
+                            .ok_or_else(|| ShuffleSessionError::BadRequest("playlist_id required for shuffle=playlist".into()))?;
                         store
                             .get_playlist(&user_id, &id)
-                            .map_err(|err| {
-                                ShuffleSessionError::Library(format!("personal data: {err:?}"))
-                            })?
+                            .map_err(|err| ShuffleSessionError::Library(format!("personal data: {err:?}")))?
                             .map(|playlist| Some(playlist.track_ids))
                             .ok_or(ShuffleSessionError::NotFound)
                     }
@@ -150,21 +142,14 @@ pub async fn delete_session(
         .remove(ctx.user.id, query.client_id, session_id)
         .await
         .map_err(api_error)?;
+
     Ok(StatusCode::NO_CONTENT)
 }
 
-async fn hydrate_page(
-    state: AppState,
-    user_id: String,
-    page: ShufflePageIds,
-) -> JsonResult<ShufflePageResponse> {
+async fn hydrate_page(state: AppState, user_id: String, page: ShufflePageIds) -> JsonResult<ShufflePageResponse> {
     ensure_running(&state)?;
     let library = library_or_json_error(&state)?;
-    let permit = state
-        .shuffle_sessions
-        .acquire_work_permit()
-        .await
-        .map_err(api_error)?;
+    let permit = state.shuffle_sessions.acquire_work_permit().await.map_err(api_error)?;
     state
         .shutdown
         .clone()
@@ -180,16 +165,13 @@ async fn hydrate_page(
                 .enumerate()
                 .map(|(index, id)| (id.as_str(), page.offset + index))
                 .collect::<std::collections::HashMap<_, _>>();
-            let item_offsets = tracks
-                .iter()
-                .map(|track| positions[track.id.as_str()])
-                .collect();
+            let item_offsets = tracks.iter().map(|track| positions[track.id.as_str()]).collect();
             let (liked, in_playlists) = state
                 .user_data
                 .track_membership(&user_id, &page.track_ids)
                 .map_err(|err| ShuffleSessionError::Library(format!("personal data: {err:?}")))?;
-            let items = build_track_views(&library, &tracks, &liked, &in_playlists)
-                .map_err(ShuffleSessionError::Library)?;
+            let items = build_track_views(&library, &tracks, &liked, &in_playlists).map_err(|err| ShuffleSessionError::Library(err.to_string()))?;
+
             Ok(ShufflePageResponse {
                 session_id: page.session_id,
                 offset: page.offset,
@@ -208,10 +190,7 @@ async fn hydrate_page(
 
 fn ensure_running(state: &AppState) -> Result<(), (StatusCode, Json<crate::state::ErrorResponse>)> {
     if state.shutdown.is_cancelled() {
-        Err(json_error(
-            StatusCode::SERVICE_UNAVAILABLE,
-            "server is shutting down",
-        ))
+        Err(json_error(StatusCode::SERVICE_UNAVAILABLE, "server is shutting down"))
     } else {
         Ok(())
     }
@@ -225,20 +204,12 @@ fn join_error(err: tokio::task::JoinError) -> (StatusCode, Json<crate::state::Er
 fn api_error(err: ShuffleSessionError) -> (StatusCode, Json<crate::state::ErrorResponse>) {
     match err {
         ShuffleSessionError::BadRequest(message) => json_error(StatusCode::BAD_REQUEST, message),
-        ShuffleSessionError::NotFound => {
-            json_error(StatusCode::NOT_FOUND, "shuffle session or scope not found")
-        }
+        ShuffleSessionError::NotFound => json_error(StatusCode::NOT_FOUND, "shuffle session or scope not found"),
         ShuffleSessionError::Conflict(message) => json_error(StatusCode::CONFLICT, message),
-        ShuffleSessionError::Busy => json_error(
-            StatusCode::SERVICE_UNAVAILABLE,
-            "shuffle capacity reached; retry shortly",
-        ),
+        ShuffleSessionError::Busy => json_error(StatusCode::SERVICE_UNAVAILABLE, "shuffle capacity reached; retry shortly"),
         ShuffleSessionError::Library(message) => {
             tracing::error!(error = %message, "shuffle library operation failed");
-            json_error(
-                StatusCode::INTERNAL_SERVER_ERROR,
-                "unable to read shuffle library",
-            )
+            json_error(StatusCode::INTERNAL_SERVER_ERROR, "unable to read shuffle library")
         }
     }
 }

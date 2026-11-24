@@ -114,6 +114,7 @@ impl ProcessMetrics {
             .min(u64::MAX as u128) as u64;
         sampler.refresh(now, timestamp_ms, read_process);
         let totals = self.network.totals();
+
         Snapshot {
             pid: std::process::id(),
             uptime_secs: now.saturating_duration_since(sampler.started).as_secs(),
@@ -122,23 +123,17 @@ impl ProcessMetrics {
             active_streams: self.network.playing_devices(),
             sent_bytes: totals.sent_bytes,
             received_bytes: totals.received_bytes,
-            history: sampler
-                .history
-                .iter()
-                .map(|(_, sample)| sample.clone())
-                .collect(),
+            history: sampler.history.iter().map(|(_, sample)| sample.clone()).collect(),
         }
     }
 }
 
 impl Sampler {
     fn refresh(&mut self, now: Instant, timestamp_ms: u64, read: impl FnOnce() -> Reading) {
-        if self
-            .last_sample_at
-            .is_some_and(|at| now.saturating_duration_since(at) < SAMPLE_INTERVAL)
-        {
+        if self.last_sample_at.is_some_and(|at| now.saturating_duration_since(at) < SAMPLE_INTERVAL) {
             return;
         }
+
         let reading = read();
         let traffic = self.network.totals();
         let rates = self.previous_traffic.and_then(|(at, previous)| {
@@ -146,12 +141,10 @@ impl Sampler {
             if elapsed.is_zero() || elapsed > MAX_CPU_INTERVAL {
                 return None;
             }
+
             Some((
                 traffic.sent_bytes.checked_sub(previous.sent_bytes)? as f64 / elapsed.as_secs_f64(),
-                traffic
-                    .received_bytes
-                    .checked_sub(previous.received_bytes)? as f64
-                    / elapsed.as_secs_f64(),
+                traffic.received_bytes.checked_sub(previous.received_bytes)? as f64 / elapsed.as_secs_f64(),
             ))
         });
         self.previous_traffic = Some((now, traffic));
@@ -161,6 +154,7 @@ impl Sampler {
             if elapsed > MAX_CPU_INTERVAL {
                 return None;
             }
+
             cpu_percent(previous, current, elapsed)
         });
         let cpu_status = if reading.cpu_time.is_none() {
@@ -183,9 +177,11 @@ impl Sampler {
         {
             self.history.pop_front();
         }
+
         if self.history.len() == MAX_SAMPLES {
             self.history.pop_front();
         }
+
         self.history.push_back((
             now,
             Sample {
@@ -205,6 +201,7 @@ fn cpu_percent(previous: Duration, current: Duration, elapsed: Duration) -> Opti
     if elapsed.is_zero() {
         return None;
     }
+
     let used = current.checked_sub(previous)?;
     let percent = used.as_secs_f64() / elapsed.as_secs_f64() * 100.0;
     percent.is_finite().then_some(percent)
@@ -223,9 +220,7 @@ fn logical_cpus() -> usize {
     if native > 0 {
         native
     } else {
-        std::thread::available_parallelism()
-            .map(usize::from)
-            .unwrap_or(1)
+        std::thread::available_parallelism().map(usize::from).unwrap_or(1)
     }
 }
 
@@ -236,9 +231,7 @@ fn include_workers(cpu_time: Option<Duration>) -> Option<Duration> {
 #[cfg(windows)]
 fn read_process() -> Reading {
     use windows_sys::Win32::Foundation::FILETIME;
-    use windows_sys::Win32::System::ProcessStatus::{
-        K32GetProcessMemoryInfo, PROCESS_MEMORY_COUNTERS,
-    };
+    use windows_sys::Win32::System::ProcessStatus::{K32GetProcessMemoryInfo, PROCESS_MEMORY_COUNTERS};
     use windows_sys::Win32::System::Threading::{GetCurrentProcess, GetProcessTimes};
 
     fn ticks(value: FILETIME) -> u64 {
@@ -253,14 +246,13 @@ fn read_process() -> Reading {
         let mut exit: FILETIME = std::mem::zeroed();
         let mut kernel: FILETIME = std::mem::zeroed();
         let mut user: FILETIME = std::mem::zeroed();
-        let cpu_time =
-            if GetProcessTimes(process, &mut creation, &mut exit, &mut kernel, &mut user) != 0 {
-                ticks(kernel).checked_add(ticks(user)).map(|ticks| {
-                    Duration::new(ticks / 10_000_000, ((ticks % 10_000_000) * 100) as u32)
-                })
-            } else {
-                None
-            };
+        let cpu_time = if GetProcessTimes(process, &mut creation, &mut exit, &mut kernel, &mut user) != 0 {
+            ticks(kernel)
+                .checked_add(ticks(user))
+                .map(|ticks| Duration::new(ticks / 10_000_000, ((ticks % 10_000_000) * 100) as u32))
+        } else {
+            None
+        };
         let mut memory: PROCESS_MEMORY_COUNTERS = std::mem::zeroed();
         let memory_size = std::mem::size_of::<PROCESS_MEMORY_COUNTERS>() as u32;
         memory.cb = memory_size;
@@ -269,6 +261,7 @@ fn read_process() -> Reading {
         } else {
             None
         };
+
         Reading {
             cpu_time: include_workers(cpu_time),
             memory_bytes,
@@ -290,12 +283,12 @@ fn read_process() -> Reading {
     let cpu_time = unsafe {
         let mut usage: libc::rusage = std::mem::zeroed();
         if libc::getrusage(libc::RUSAGE_SELF, &mut usage) == 0 {
-            timeval_duration(usage.ru_utime)
-                .and_then(|user| user.checked_add(timeval_duration(usage.ru_stime)?))
+            timeval_duration(usage.ru_utime).and_then(|user| user.checked_add(timeval_duration(usage.ru_stime)?))
         } else {
             None
         }
     };
+
     Reading {
         cpu_time: include_workers(cpu_time),
         memory_bytes: resident_memory(),
@@ -314,12 +307,7 @@ fn resident_memory() -> Option<u64> {
 
 #[cfg(any(target_os = "linux", test))]
 fn parse_resident_pages(statm: &str, page_size: u64) -> Option<u64> {
-    statm
-        .split_whitespace()
-        .nth(1)?
-        .parse::<u64>()
-        .ok()?
-        .checked_mul(page_size)
+    statm.split_whitespace().nth(1)?.parse::<u64>().ok()?.checked_mul(page_size)
 }
 
 #[cfg(target_os = "macos")]
@@ -336,8 +324,7 @@ fn resident_memory() -> Option<u64> {
             (&mut info as *mut libc::mach_task_basic_info).cast(),
             &mut count,
         );
-        (result == libc::KERN_SUCCESS && count == libc::MACH_TASK_BASIC_INFO_COUNT)
-            .then_some(info.resident_size)
+        (result == libc::KERN_SUCCESS && count == libc::MACH_TASK_BASIC_INFO_COUNT).then_some(info.resident_size)
     }
 }
 
@@ -379,30 +366,10 @@ mod tests {
 
     #[test]
     fn cpu_usage_sums_cores_and_rejects_invalid_intervals() {
-        assert_eq!(
-            cpu_percent(
-                Duration::ZERO,
-                Duration::from_secs(3),
-                Duration::from_secs(2)
-            ),
-            Some(150.0)
-        );
-        assert_eq!(
-            cpu_percent(Duration::ZERO, Duration::ZERO, Duration::from_secs(2)),
-            Some(0.0)
-        );
-        assert_eq!(
-            cpu_percent(Duration::ZERO, Duration::from_secs(1), Duration::ZERO),
-            None
-        );
-        assert_eq!(
-            cpu_percent(
-                Duration::from_secs(3),
-                Duration::from_secs(2),
-                Duration::from_secs(2)
-            ),
-            None
-        );
+        assert_eq!(cpu_percent(Duration::ZERO, Duration::from_secs(3), Duration::from_secs(2)), Some(150.0));
+        assert_eq!(cpu_percent(Duration::ZERO, Duration::ZERO, Duration::from_secs(2)), Some(0.0));
+        assert_eq!(cpu_percent(Duration::ZERO, Duration::from_secs(1), Duration::ZERO), None);
+        assert_eq!(cpu_percent(Duration::from_secs(3), Duration::from_secs(2), Duration::from_secs(2)), None);
     }
 
     #[test]
@@ -411,42 +378,25 @@ mod tests {
         let mut sampler = sampler(start);
         sampler.refresh(start, 0, || reading(1_000));
         assert_eq!(sampler.history.back().unwrap().1.cpu_percent, None);
-        assert_eq!(
-            sampler.history.back().unwrap().1.cpu_status,
-            CpuStatus::Measuring
-        );
-        sampler.refresh(start + Duration::from_secs(1), 1_000, || {
-            panic!("cached requests must not measure again")
-        });
+        assert_eq!(sampler.history.back().unwrap().1.cpu_status, CpuStatus::Measuring);
+        sampler.refresh(start + Duration::from_secs(1), 1_000, || panic!("cached requests must not measure again"));
         assert_eq!(sampler.history.len(), 1);
         sampler.refresh(start + SAMPLE_INTERVAL, 2_000, || reading(2_000));
         assert_eq!(sampler.history.back().unwrap().1.cpu_percent, Some(50.0));
-        assert_eq!(
-            sampler.history.back().unwrap().1.cpu_status,
-            CpuStatus::Available
-        );
+        assert_eq!(sampler.history.back().unwrap().1.cpu_status, CpuStatus::Available);
         sampler.refresh(start + Duration::from_secs(4), 4_000, || Reading {
             cpu_time: None,
             memory_bytes: None,
         });
         assert_eq!(sampler.history.back().unwrap().1.memory_bytes, None);
         assert_eq!(sampler.history.back().unwrap().1.cpu_percent, None);
-        assert_eq!(
-            sampler.history.back().unwrap().1.cpu_status,
-            CpuStatus::Unavailable
-        );
+        assert_eq!(sampler.history.back().unwrap().1.cpu_status, CpuStatus::Unavailable);
         sampler.refresh(start + Duration::from_secs(6), 6_000, || reading(3_000));
         assert_eq!(sampler.history.back().unwrap().1.cpu_percent, None);
-        assert_eq!(
-            sampler.history.back().unwrap().1.cpu_status,
-            CpuStatus::Measuring
-        );
+        assert_eq!(sampler.history.back().unwrap().1.cpu_status, CpuStatus::Measuring);
         sampler.refresh(start + Duration::from_secs(8), 8_000, || reading(3_500));
         assert_eq!(sampler.history.back().unwrap().1.cpu_percent, Some(25.0));
-        assert_eq!(
-            sampler.history.back().unwrap().1.cpu_status,
-            CpuStatus::Available
-        );
+        assert_eq!(sampler.history.back().unwrap().1.cpu_status, CpuStatus::Available);
     }
 
     #[test]
@@ -460,26 +410,17 @@ mod tests {
         let sample = &sampler.history.back().unwrap().1;
         assert_eq!(sample.cpu_percent, None);
         assert_eq!(sample.cpu_status, CpuStatus::Unavailable);
-        assert_eq!(
-            serde_json::to_value(sample).unwrap()["cpu_status"],
-            "unavailable"
-        );
+        assert_eq!(serde_json::to_value(sample).unwrap()["cpu_status"], "unavailable");
         sampler.refresh(start + SAMPLE_INTERVAL, 2_000, || reading(1_000));
         let sample = &sampler.history.back().unwrap().1;
         assert_eq!(sample.cpu_percent, None);
         assert_eq!(sample.cpu_status, CpuStatus::Measuring);
-        assert_eq!(
-            serde_json::to_value(sample).unwrap()["cpu_status"],
-            "measuring"
-        );
+        assert_eq!(serde_json::to_value(sample).unwrap()["cpu_status"], "measuring");
         sampler.refresh(start + SAMPLE_INTERVAL * 2, 4_000, || reading(1_000));
         let sample = &sampler.history.back().unwrap().1;
         assert_eq!(sample.cpu_percent, Some(0.0));
         assert_eq!(sample.cpu_status, CpuStatus::Available);
-        assert_eq!(
-            serde_json::to_value(sample).unwrap()["cpu_status"],
-            "available"
-        );
+        assert_eq!(serde_json::to_value(sample).unwrap()["cpu_status"], "available");
     }
 
     #[test]
@@ -489,16 +430,10 @@ mod tests {
         sampler.refresh(start, 0, || reading(2_000));
         sampler.refresh(start + SAMPLE_INTERVAL, 2_000, || reading(1_000));
         assert_eq!(sampler.history.back().unwrap().1.cpu_percent, None);
-        assert_eq!(
-            sampler.history.back().unwrap().1.cpu_status,
-            CpuStatus::Measuring
-        );
+        assert_eq!(sampler.history.back().unwrap().1.cpu_status, CpuStatus::Measuring);
         sampler.refresh(start + SAMPLE_INTERVAL * 2, 4_000, || reading(1_500));
         assert_eq!(sampler.history.back().unwrap().1.cpu_percent, Some(25.0));
-        assert_eq!(
-            sampler.history.back().unwrap().1.cpu_status,
-            CpuStatus::Available
-        );
+        assert_eq!(sampler.history.back().unwrap().1.cpu_status, CpuStatus::Available);
     }
 
     #[test]
@@ -506,18 +441,13 @@ mod tests {
         let start = Instant::now();
         let mut sampler = sampler(start);
         for index in 0..500_u64 {
-            sampler.refresh(
-                start + Duration::from_secs(index * 2),
-                index * 2_000,
-                || reading(index * 100),
-            );
+            sampler.refresh(start + Duration::from_secs(index * 2), index * 2_000, || reading(index * 100));
         }
+
         assert_eq!(sampler.history.len(), MAX_SAMPLES);
         let oldest = sampler.history.front().unwrap().1.timestamp_ms;
         assert_eq!(oldest, 700_000);
-        sampler.refresh(start + Duration::from_secs(1_600), 1_600_000, || {
-            reading(50_000)
-        });
+        sampler.refresh(start + Duration::from_secs(1_600), 1_600_000, || reading(50_000));
         assert_eq!(sampler.history.len(), 1);
     }
 
@@ -531,20 +461,11 @@ mod tests {
         sampler.refresh(start + Duration::from_secs(20), 20_000, || reading(10_000));
         assert_eq!(sampler.history.len(), 3);
         assert_eq!(sampler.history.back().unwrap().1.cpu_percent, None);
-        assert_eq!(
-            sampler.history.back().unwrap().1.cpu_status,
-            CpuStatus::Measuring
-        );
-        assert_eq!(
-            sampler.history.back().unwrap().1.memory_bytes,
-            Some(12_345_678)
-        );
+        assert_eq!(sampler.history.back().unwrap().1.cpu_status, CpuStatus::Measuring);
+        assert_eq!(sampler.history.back().unwrap().1.memory_bytes, Some(12_345_678));
         sampler.refresh(start + Duration::from_secs(22), 22_000, || reading(10_500));
         assert_eq!(sampler.history.back().unwrap().1.cpu_percent, Some(25.0));
-        assert_eq!(
-            sampler.history.back().unwrap().1.cpu_status,
-            CpuStatus::Available
-        );
+        assert_eq!(sampler.history.back().unwrap().1.cpu_status, CpuStatus::Available);
     }
 
     #[test]
@@ -555,10 +476,7 @@ mod tests {
         sampler.refresh(start, 0, || reading(0));
         assert_eq!(sampler.history.back().unwrap().1.sent_bytes_per_sec, None);
         let stream = sampler.network.stream_started();
-        sampler
-            .network
-            .report_playback_presence("alice", "session", "desktop", 1, true)
-            .unwrap();
+        sampler.network.report_playback_presence("alice", "session", "desktop", 1, true).unwrap();
         sampler.network.record_sent(2048);
         sampler.network.record_received(1024);
         sampler.refresh(start + Duration::from_secs(2), 2000, || reading(0));
@@ -571,32 +489,17 @@ mod tests {
             panic!("cached observations must not advance the traffic baseline")
         });
         sampler.refresh(start + Duration::from_secs(4), 4000, || reading(0));
-        assert_eq!(
-            sampler.history.back().unwrap().1.sent_bytes_per_sec,
-            Some(1024.0)
-        );
-        assert_eq!(
-            sampler.history.back().unwrap().1.received_bytes_per_sec,
-            Some(0.0)
-        );
+        assert_eq!(sampler.history.back().unwrap().1.sent_bytes_per_sec, Some(1024.0));
+        assert_eq!(sampler.history.back().unwrap().1.received_bytes_per_sec, Some(0.0));
         drop(stream);
         assert_eq!(sampler.network.playing_devices(), 1);
-        sampler
-            .network
-            .report_playback_presence("alice", "session", "desktop", 2, false)
-            .unwrap();
+        sampler.network.report_playback_presence("alice", "session", "desktop", 2, false).unwrap();
         sampler.network.record_received(100_000);
         sampler.refresh(start + Duration::from_secs(20), 20000, || reading(0));
-        assert_eq!(
-            sampler.history.back().unwrap().1.received_bytes_per_sec,
-            None
-        );
+        assert_eq!(sampler.history.back().unwrap().1.received_bytes_per_sec, None);
         assert_eq!(sampler.history.back().unwrap().1.active_streams, 0);
         sampler.refresh(start + Duration::from_secs(22), 22000, || reading(0));
-        assert_eq!(
-            sampler.history.back().unwrap().1.received_bytes_per_sec,
-            Some(0.0)
-        );
+        assert_eq!(sampler.history.back().unwrap().1.received_bytes_per_sec, Some(0.0));
     }
 
     #[test]
@@ -606,11 +509,9 @@ mod tests {
         let shared = metrics.clone();
         let stream = shared.network().stream_started();
         for client in ["desktop", "phone"] {
-            shared
-                .network()
-                .report_playback_presence("alice", "session", client, 1, true)
-                .unwrap();
+            shared.network().report_playback_presence("alice", "session", client, 1, true).unwrap();
         }
+
         shared.network().record_sent(1234);
         shared.network().record_received(4321);
         let current = metrics.snapshot();
@@ -625,25 +526,16 @@ mod tests {
             .report_playback_presence("alice", "session", "desktop", 2, false)
             .unwrap();
         assert_eq!(metrics.snapshot().active_streams, 1);
-        shared
-            .network()
-            .report_playback_presence("alice", "session", "phone", 2, false)
-            .unwrap();
+        shared.network().report_playback_presence("alice", "session", "phone", 2, false).unwrap();
         assert_eq!(metrics.snapshot().active_streams, 0);
     }
 
     #[test]
     fn linux_resident_pages_use_the_current_resident_column_and_check_overflow() {
-        assert_eq!(
-            parse_resident_pages("9000 1024 128 4 0 600 0\n", 4_096),
-            Some(4_194_304)
-        );
+        assert_eq!(parse_resident_pages("9000 1024 128 4 0 600 0\n", 4_096), Some(4_194_304));
         assert_eq!(parse_resident_pages("9000 0 0", 4_096), Some(0));
         assert_eq!(parse_resident_pages("9000", 4_096), None);
         assert_eq!(parse_resident_pages("9000 bad 0", 4_096), None);
-        assert_eq!(
-            parse_resident_pages("9000 18446744073709551615", 4_096),
-            None
-        );
+        assert_eq!(parse_resident_pages("9000 18446744073709551615", 4_096), None);
     }
 }

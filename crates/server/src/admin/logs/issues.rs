@@ -1,4 +1,5 @@
 //! Indexing issue details shared by the Logs page and its refresh endpoint.
+
 use std::path::Path;
 
 use serde::Serialize;
@@ -24,11 +25,9 @@ pub(super) fn load_indexing_issues(state: &AppState) -> Result<IndexingIssuesRes
             total,
         }),
         Err(_) => {
-            let library = library_for_admin(state)
-                .map_err(|message| format!("Library unavailable: {}", message))?;
-            let (items, total) = library
-                .list_tag_error_files(ISSUE_UI_LIMIT, 0)
-                .map_err(|err| err.to_string())?;
+            let library = library_for_admin(state).map_err(|message| format!("Library unavailable: {}", message))?;
+            let (items, total) = library.list_tag_error_files(ISSUE_UI_LIMIT, 0).map_err(|err| err.to_string())?;
+
             Ok(IndexingIssuesResponse {
                 html: render_tag_error_files(&library, &items),
                 total,
@@ -53,6 +52,7 @@ fn read_issue_log_file(path: &Path, limit: usize) -> Result<(Vec<IssueLogItem>, 
     // empty log stays empty so clearing Logs does not restore cleared entries.
     let (mut items, total) = super::read_log_records(path, limit, parse_issue_line)?;
     items.reverse();
+
     Ok((items, total))
 }
 
@@ -62,6 +62,7 @@ fn parse_issue_line(line: &str) -> Option<IssueLogItem> {
     if level != "ISSUE" {
         return None;
     }
+
     let rest = rest.trim();
     let message = decode_log_value(rest.strip_prefix("message=").unwrap_or(rest));
     let mut file = None;
@@ -78,6 +79,7 @@ fn parse_issue_line(line: &str) -> Option<IssueLogItem> {
             }
         }
     }
+
     Some(IssueLogItem {
         file: file?,
         folder,
@@ -112,8 +114,10 @@ fn render_issue_log(items: &[IssueLogItem]) -> String {
             escape_html(&item.error),
         ));
     }
+
     format!(
-        "<table><thead><tr><th>File</th><th>Location</th><th>Folder</th><th>Error</th></tr></thead><tbody>{}</tbody></table>",
+        "<table><thead><tr><th>File</th><th>Location</th><th>Folder</th><th>Error</th></tr></thead><tbody>{}</tbody>\
+            </table>",
         rows
     )
 }
@@ -140,6 +144,7 @@ fn render_tag_error_files(library: &library::Library, items: &[library::TagError
             escape_html(&item.error),
         ));
     }
+
     format!(
         "<table><thead><tr><th>File</th><th>Location</th><th>Error</th></tr></thead><tbody>{}</tbody></table>",
         rows
@@ -160,16 +165,14 @@ mod tests {
             assert_eq!(issue.folder.as_deref(), Some("Music"));
             assert_eq!(issue.error, "Missing \"title\" tag");
         }
+
         assert!(parse_issue_line("2026-09-30T12:00:00Z ISSUE album=Album | files=2").is_none());
         assert!(parse_issue_line("2026-09-30T12:00:00Z INFO file=song.flac").is_none());
     }
 
     #[test]
     fn issues_escape_external_text_and_handle_windows_filenames() {
-        let issue = parse_issue_line(
-            "2026-09-30T12:00:00Z ISSUE file=C:\\Music\\<song>.flac | folder=A&B | error=<script>bad</script>",
-        )
-        .unwrap();
+        let issue = parse_issue_line("2026-09-30T12:00:00Z ISSUE file=C:\\Music\\<song>.flac | folder=A&B | error=<script>bad</script>").unwrap();
         let html = render_issue_log(&[issue]);
         assert!(html.contains("<td>&lt;song&gt;.flac</td>"));
         assert!(html.contains("C:\\Music\\&lt;song&gt;.flac"));
@@ -180,8 +183,7 @@ mod tests {
 
     #[test]
     fn issue_log_counts_file_records_and_returns_newest_first() {
-        let path =
-            std::env::temp_dir().join(format!("phonolite-issues-{}.log", uuid::Uuid::new_v4()));
+        let path = std::env::temp_dir().join(format!("phonolite-issues-{}.log", uuid::Uuid::new_v4()));
         std::fs::write(
             &path,
             "2026-09-30T12:00:00Z ISSUE file=first.flac | error=bad\n\

@@ -1,82 +1,61 @@
 //! Ranked catalog search shared by the listening API and the web console.
+
+use common::{Album, Artist, Track};
 use library::{search::LibrarySearchQuery, Library, LibraryError};
+use serde::Serialize;
 
 use crate::library_views::album_artist_name;
-use crate::state::SearchResult;
 
-pub(crate) fn search_library(
-    library: &Library,
-    query: &str,
-    limit: usize,
-) -> Result<Vec<SearchResult>, LibraryError> {
-    let mut results: Vec<SearchResult> = Vec::new();
+#[derive(Serialize)]
+#[serde(tag = "kind", rename_all = "lowercase")]
+pub(crate) enum SearchTarget {
+    Artist,
+    Album { album_id: String },
+    Track { album_id: String },
+}
+
+#[derive(Serialize)]
+pub(crate) struct SearchResult {
+    #[serde(flatten)]
+    pub target: SearchTarget,
+    pub id: String,
+    pub title: String,
+    pub subtitle: Option<String>,
+    pub score: u32,
+}
+
+/// Rank all matches before applying the limit. Equal scores and titles retain catalog order.
+pub(crate) fn search_library(library: &Library, query: &str, limit: usize) -> Result<Vec<SearchResult>, LibraryError> {
     let matcher = LibrarySearchQuery::new(query);
     let candidates = library.search_candidates(&matcher)?;
     let metadata = library.search_metadata(&candidates)?;
+
+    let mut results = Vec::new();
     for (artist, score) in candidates.artists {
-        if score > 0 {
-            results.push(SearchResult {
-                kind: "artist".to_string(),
-                album_id: None,
-                id: artist.id,
-                title: artist.name,
-                subtitle: None,
-                score,
-            });
-        }
+        results.push(SearchResult::artist(artist, score));
     }
 
-    let albums = candidates.albums;
-    for ((album, catalog_score), display) in albums.into_iter().zip(metadata.album_artist_displays)
-    {
-        let artist_name = if display.trim().is_empty() {
+    for ((album, score), display) in candidates.albums.into_iter().zip(metadata.album_artist_displays) {
+        let artist = if display.trim().is_empty() {
             album_artist_name(&album, metadata.artist_names.get(&album.artist_id).cloned())
         } else {
             display
         };
-        let combined = format!("{} {}", album.title, artist_name);
-        let score = matcher.score(&combined).max(catalog_score);
-        if score > 0 {
-            results.push(SearchResult {
-                kind: "album".to_string(),
-                album_id: Some(album.id.clone()),
-                id: album.id,
-                title: album.title,
-                subtitle: Some(artist_name),
-                score,
-            });
-        }
+        results.push(SearchResult::album(album, artist, score, &matcher));
     }
 
-    let tracks = candidates.tracks;
-    for ((track, catalog_score), display) in tracks.into_iter().zip(metadata.track_artist_displays)
-    {
-        let artist_name = if display.trim().is_empty() {
+    for ((track, score), display) in candidates.tracks.into_iter().zip(metadata.track_artist_displays) {
+        let artist = if display.trim().is_empty() {
             metadata
                 .artist_names
                 .get(&track.artist_id)
-                .cloned()
-                .unwrap_or_else(|| "Unknown Artist".to_string())
+                .map(String::as_str)
+                .unwrap_or("Unknown Artist")
         } else {
-            display
+            &display
         };
-        let album_title = metadata
-            .album_titles
-            .get(&track.album_id)
-            .cloned()
-            .unwrap_or_else(|| "Unknown Album".to_string());
-        let combined = format!("{} {} {}", track.title, artist_name, album_title);
-        let score = matcher.score(&combined).max(catalog_score);
-        if score > 0 {
-            results.push(SearchResult {
-                kind: "track".to_string(),
-                album_id: Some(track.album_id.clone()),
-                id: track.id,
-                title: track.title,
-                subtitle: Some(format!("{} - {}", artist_name, album_title)),
-                score,
-            });
-        }
+        let album = metadata.album_titles.get(&track.album_id).map(String::as_str).unwrap_or("Unknown Album");
+        results.push(SearchResult::track(track, artist, album, score, &matcher));
     }
 
     results.sort_by(|a, b| b.score.cmp(&a.score).then_with(|| a.title.cmp(&b.title)));
@@ -85,19 +64,66 @@ pub(crate) fn search_library(
     Ok(results)
 }
 
+impl SearchResult {
+    fn artist(artist: Artist, score: u32) -> Self {
+        Self {
+            target: SearchTarget::Artist,
+            id: artist.id,
+            title: artist.name,
+            subtitle: None,
+            score,
+        }
+    }
+
+    fn album(album: Album, artist: String, catalog_score: u32, matcher: &LibrarySearchQuery) -> Self {
+        let score = matcher.score(&format!("{} {artist}", album.title)).max(catalog_score);
+
+        Self {
+            target: SearchTarget::Album { album_id: album.id.clone() },
+            id: album.id,
+            title: album.title,
+            subtitle: Some(artist),
+            score,
+        }
+    }
+
+    fn track(track: Track, artist: &str, album: &str, catalog_score: u32, matcher: &LibrarySearchQuery) -> Self {
+        let score = matcher.score(&format!("{} {artist} {album}", track.title)).max(catalog_score);
+
+        Self {
+            target: SearchTarget::Track { album_id: track.album_id },
+            id: track.id,
+            title: track.title,
+            subtitle: Some(format!("{artist} - {album}")),
+            score,
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
     // Keep the previous independent-read hydration as an output oracle. The
     // optimized path must retain scoring, presentation, stable ties and limits.
-    fn reference_search(library: &Library, query: &str, limit: usize) -> Vec<SearchResult> {
+    #[derive(Serialize)]
+    struct ExpectedResult {
+        kind: String,
+        id: String,
+        title: String,
+        subtitle: Option<String>,
+        score: u32,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        album_id: Option<String>,
+    }
+
+    fn reference_search(library: &Library, query: &str, limit: usize) -> Vec<ExpectedResult> {
         let matcher = LibrarySearchQuery::new(query);
         let candidates = library.search_candidates(&matcher).unwrap();
         let mut results = Vec::new();
         for (artist, score) in candidates.artists {
             if score > 0 {
-                results.push(SearchResult {
+                results.push(ExpectedResult {
                     kind: "artist".into(),
                     id: artist.id,
                     title: artist.name,
@@ -107,22 +133,18 @@ mod tests {
                 });
             }
         }
+
         for (album, catalog_score) in candidates.albums {
             let credits = library.album_credits(&album.id).unwrap();
-            let artist = library
-                .get_artist(&album.artist_id)
-                .unwrap()
-                .map(|artist| artist.name);
+            let artist = library.get_artist(&album.artist_id).unwrap().map(|artist| artist.name);
             let name = if credits.display_name.trim().is_empty() {
                 album_artist_name(&album, artist)
             } else {
                 credits.display_name
             };
-            let score = matcher
-                .score(&format!("{} {name}", album.title))
-                .max(catalog_score);
+            let score = matcher.score(&format!("{} {name}", album.title)).max(catalog_score);
             if score > 0 {
-                results.push(SearchResult {
+                results.push(ExpectedResult {
                     kind: "album".into(),
                     album_id: Some(album.id.clone()),
                     id: album.id,
@@ -132,6 +154,7 @@ mod tests {
                 });
             }
         }
+
         for (track, catalog_score) in candidates.tracks {
             let credits = library.track_credits(&track.id).unwrap();
             let name = if credits.display_name.trim().is_empty() {
@@ -148,11 +171,9 @@ mod tests {
                 .unwrap()
                 .map(|album| album.title)
                 .unwrap_or_else(|| "Unknown Album".into());
-            let score = matcher
-                .score(&format!("{} {name} {album}", track.title))
-                .max(catalog_score);
+            let score = matcher.score(&format!("{} {name} {album}", track.title)).max(catalog_score);
             if score > 0 {
-                results.push(SearchResult {
+                results.push(ExpectedResult {
                     kind: "track".into(),
                     album_id: Some(track.album_id),
                     id: track.id,
@@ -162,6 +183,7 @@ mod tests {
                 });
             }
         }
+
         results.sort_by(|a, b| b.score.cmp(&a.score).then_with(|| a.title.cmp(&b.title)));
         results.truncate(limit);
         results
@@ -170,24 +192,17 @@ mod tests {
     #[test]
     fn batched_search_preserves_full_ranked_results_and_display_credits() {
         use std::sync::{atomic::AtomicBool, Arc};
-        let root =
-            std::env::temp_dir().join(format!("phonolite-search-parity-{}", uuid::Uuid::new_v4()));
+
+        let root = std::env::temp_dir().join(format!("phonolite-search-parity-{}", uuid::Uuid::new_v4()));
         let music = root.join("music");
         for index in 0..65 {
             let directory = music.join(format!("{index:03}"));
             std::fs::create_dir_all(&directory).unwrap();
             std::fs::write(directory.join("track.mp3"), b"tag reader fixture").unwrap();
         }
+
         let reader: Arc<library::TagReader> = Arc::new(|path, _| {
-            let index: usize = path
-                .parent()
-                .unwrap()
-                .file_name()
-                .unwrap()
-                .to_str()
-                .unwrap()
-                .parse()
-                .unwrap();
+            let index: usize = path.parent().unwrap().file_name().unwrap().to_str().unwrap().parse().unwrap();
             let mut tags = metadata::TagInfo {
                 artist: Some(format!("Artist {index:03}")),
                 album_artist: Some(format!("Artist {index:03}")),
@@ -217,6 +232,7 @@ mod tests {
                 }
                 _ => {}
             }
+
             Ok(tags)
         });
         let database = Library::open_db(&root.join("library.redb")).unwrap();
@@ -252,10 +268,8 @@ mod tests {
                 );
             }
         }
-        assert_eq!(
-            search_library(&library, "light", 1).unwrap()[0].title,
-            "Light"
-        );
+
+        assert_eq!(search_library(&library, "light", 1).unwrap()[0].title, "Light");
         drop(library);
         std::fs::remove_dir_all(root).unwrap();
     }

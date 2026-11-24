@@ -43,11 +43,13 @@ fn rewrite_atoms(source: &[u8], repeats: usize, audible: u32) -> Vec<u8> {
             }
             _ => (),
         }
+
         output.extend_from_slice(&(data.len() as u32 + 8).to_be_bytes());
         output.extend_from_slice(kind);
         output.extend(data);
         position += size;
     }
+
     output
 }
 
@@ -76,13 +78,16 @@ pub fn long_vorbis(source: &[u8]) -> Vec<u8> {
                 }
             }
         }
+
         position = end;
     }
+
     assert_eq!(packets.len(), 21);
     let mut long = packets[..2].to_vec();
     for _ in 0..25 {
         long.extend_from_slice(&packets[2..19]);
     }
+
     long.extend_from_slice(&packets[19..]);
     let mut frames = 0u64;
     let mut previous = None;
@@ -92,8 +97,10 @@ pub fn long_vorbis(source: &[u8]) -> Vec<u8> {
             if let Some(previous) = previous {
                 frames += (previous + block) / 4;
             }
+
             previous = Some(block);
         }
+
         let last = (index + 1) * 13 >= long.len();
         let mut page = b"OggS\0".to_vec();
         page.push(if last { 4 } else { 0 });
@@ -102,27 +109,22 @@ pub fn long_vorbis(source: &[u8]) -> Vec<u8> {
         page.extend_from_slice(&(index as u32 + 2).to_le_bytes());
         page.extend_from_slice(&[0; 4]);
         page.push(group.len() as u8);
-        page.extend(
-            group
-                .iter()
-                .map(|packet| u8::try_from(packet.len()).unwrap()),
-        );
+        page.extend(group.iter().map(|packet| u8::try_from(packet.len()).unwrap()));
         for packet in group {
             page.extend_from_slice(packet);
         }
+
         let mut crc = 0u32;
         for &byte in &page {
             crc ^= u32::from(byte) << 24;
             for _ in 0..8 {
-                crc = if crc & 0x8000_0000 == 0 {
-                    crc << 1
-                } else {
-                    (crc << 1) ^ 0x04c1_1db7
-                };
+                crc = if crc & 0x8000_0000 == 0 { crc << 1 } else { (crc << 1) ^ 0x04c1_1db7 };
             }
         }
+
         page[22..26].copy_from_slice(&crc.to_le_bytes());
         output.extend(page);
     }
+
     output
 }

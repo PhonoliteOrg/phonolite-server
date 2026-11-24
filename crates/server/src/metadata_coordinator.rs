@@ -1,5 +1,6 @@
 //! One queue owns metadata and cover work for this server. Requests are merged
 //! before execution; scans cancel old futures before publishing new sources.
+
 use std::collections::{BTreeSet, HashSet};
 use std::sync::Arc;
 
@@ -64,6 +65,7 @@ impl Selection {
             *self = Self::None;
             return;
         }
+
         if let (Self::Ids(pending), Self::Ids(active)) = (&mut *self, active) {
             pending.retain(|id| !active.contains(id));
             if pending.is_empty() {
@@ -97,6 +99,7 @@ impl Selection {
                 if ids.is_empty() {
                     *self = Self::None;
                 }
+
                 if selected.is_empty() {
                     Self::None
                 } else {
@@ -125,6 +128,7 @@ impl Request {
         if self.artists.is_empty() && self.credits.is_empty() && self.albums.is_empty() {
             return;
         }
+
         tracing::debug!(target: "metadata_external",
             event, interactive = self.interactive, replace = self.replace,
             artists_all = matches!(&self.artists, Selection::All),
@@ -147,20 +151,19 @@ impl Request {
     }
 
     pub fn is_empty(&self) -> bool {
-        self.artists.is_empty()
-            && self.credits.is_empty()
-            && self.albums.is_empty()
-            && self.covers.is_empty()
+        self.artists.is_empty() && self.credits.is_empty() && self.albums.is_empty() && self.covers.is_empty()
     }
 
     fn merge(&mut self, other: Self) {
         if other.is_empty() {
             return;
         }
+
         if self.is_empty() {
             *self = other;
             return;
         }
+
         self.artists.merge(other.artists);
         self.credits.merge(other.credits);
         self.albums.merge(other.albums);
@@ -180,18 +183,15 @@ impl Request {
             if matches!(pending, Selection::All) && !retain_all {
                 *pending = Selection::None;
             }
+
             pending.subtract_targets(done);
         }
+
         self
     }
 
     fn bound_ids(&mut self, remaining: &mut usize) {
-        for selection in [
-            &mut self.artists,
-            &mut self.credits,
-            &mut self.albums,
-            &mut self.covers,
-        ] {
+        for selection in [&mut self.artists, &mut self.credits, &mut self.albums, &mut self.covers] {
             selection.bound_ids(remaining);
         }
     }
@@ -256,24 +256,21 @@ impl ApplyContext {
 
     pub fn guard(&self) -> Result<parking_lot::MutexGuard<'_, ()>, library::LibraryError> {
         let guard = self.gate.lock();
+
         if self.cancellation.is_cancelled() {
             return Err(library::LibraryError::Cancelled);
         }
+
         Ok(guard)
     }
 
-    pub fn apply<T>(
-        &self,
-        work: impl FnOnce() -> Result<T, library::LibraryError>,
-    ) -> Result<T, library::LibraryError> {
+    pub fn apply<T>(&self, work: impl FnOnce() -> Result<T, library::LibraryError>) -> Result<T, library::LibraryError> {
         let _guard = self.guard()?;
         work()
     }
 }
 
-pub fn apply_metadata<T>(
-    work: impl FnOnce() -> Result<T, library::LibraryError>,
-) -> Result<T, library::LibraryError> {
+pub fn apply_metadata<T>(work: impl FnOnce() -> Result<T, library::LibraryError>) -> Result<T, library::LibraryError> {
     match ApplyContext::current() {
         Some(context) => context.apply(work),
         None => work(),
@@ -300,6 +297,7 @@ impl Drop for WorkItem {
             if context.cancellation.is_cancelled() {
                 return;
             }
+
             let bit = match self.kind {
                 "artists" => 1,
                 "credits" => 2,
@@ -310,6 +308,7 @@ impl Drop for WorkItem {
             if context.tracked & bit == 0 {
                 return;
             }
+
             let mut completed = context.completed.lock();
             let selection = match self.kind {
                 "artists" => &mut completed.artists,
@@ -318,6 +317,7 @@ impl Drop for WorkItem {
                 "covers" => &mut completed.covers,
                 _ => return,
             };
+
             selection.merge(Selection::ids([self.id.clone()]));
         }
     }
@@ -326,28 +326,16 @@ impl Drop for WorkItem {
 impl MetadataCoordinator {
     pub fn context(&self, cancellation: CancellationToken, refresh: Option<u64>) -> ApplyContext {
         let queue = self.queue.lock();
-        let completed = queue
-            .active
-            .as_ref()
-            .map(|active| active.2.clone())
-            .unwrap_or_default();
+        let completed = queue.active.as_ref().map(|active| active.2.clone()).unwrap_or_default();
         let tracked = queue.active.as_ref().map_or(0, |active| {
-            [
-                &active.0.artists,
-                &active.0.credits,
-                &active.0.albums,
-                &active.0.covers,
-            ]
-            .iter()
-            .enumerate()
-            .fold(0, |mask, (index, selection)| {
-                mask | if matches!(selection, Selection::Ids(_)) {
-                    1 << index
-                } else {
-                    0
-                }
-            })
+            [&active.0.artists, &active.0.credits, &active.0.albums, &active.0.covers]
+                .iter()
+                .enumerate()
+                .fold(0, |mask, (index, selection)| {
+                    mask | if matches!(selection, Selection::Ids(_)) { 1 << index } else { 0 }
+                })
         });
+
         ApplyContext {
             gate: self.apply.clone(),
             cancellation,
@@ -356,10 +344,8 @@ impl MetadataCoordinator {
             tracked,
         }
     }
-    pub fn billed_artists(
-        &self,
-        library: &library::Library,
-    ) -> Result<Arc<HashSet<String>>, library::LibraryError> {
+
+    pub fn billed_artists(&self, library: &library::Library) -> Result<Arc<HashSet<String>>, library::LibraryError> {
         let mut cached = self.billed.lock();
         let generation = library.catalog_generation();
         if let Some((saved, ids)) = &*cached {
@@ -367,24 +353,24 @@ impl MetadataCoordinator {
                 return Ok(ids.clone());
             }
         }
+
         let ids = Arc::new(library.billed_artist_ids()?);
         *cached = Some((generation, ids.clone()));
+
         Ok(ids)
     }
+
     /// True grants the caller ownership of the sole drain loop.
     pub fn submit(&self, mut request: Request) -> bool {
         request.log_provider_work("metadata_queue_submit");
         if request.replace && request.refresh.is_none() {
-            static NEXT_REFRESH: std::sync::atomic::AtomicU64 =
-                std::sync::atomic::AtomicU64::new(1);
+            static NEXT_REFRESH: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
             request.refresh = Some(NEXT_REFRESH.fetch_add(1, std::sync::atomic::Ordering::Relaxed));
         }
+
         let mut queue = self.queue.lock();
         if let Some((active, cancellation, _)) = &queue.active {
-            if !request.replace
-                && !cancellation.is_cancelled()
-                && (!request.interactive || active.interactive)
-            {
+            if !request.replace && !cancellation.is_cancelled() && (!request.interactive || active.interactive) {
                 request.artists.subtract_targets(&active.artists);
                 request.credits.subtract_targets(&active.credits);
                 request.albums.subtract_targets(&active.albums);
@@ -394,8 +380,8 @@ impl MetadataCoordinator {
                 }
             }
         }
-        if !request.artists.is_empty() || !request.credits.is_empty() || !request.albums.is_empty()
-        {
+
+        if !request.artists.is_empty() || !request.credits.is_empty() || !request.albums.is_empty() {
             let deferred = std::mem::take(&mut queue.deferred);
             if deferred.interactive {
                 queue.priority.merge(deferred);
@@ -403,36 +389,32 @@ impl MetadataCoordinator {
                 queue.pending.merge(deferred);
             }
         }
+
         if request.interactive {
             queue.priority.merge(request);
         } else {
             queue.pending.merge(request);
         }
+
         queue.bound_targets();
         // Interactive targets may interrupt a background provider await. Its
         // unfinished source selection is retained, while completed commits and
         // provider receipts keep their existing cancellation semantics.
-        if !queue.priority.is_empty()
-            && queue.interactive_burst < INTERACTIVE_BURST
-            && !queue.background_protected
-        {
+        if !queue.priority.is_empty() && queue.interactive_burst < INTERACTIVE_BURST && !queue.background_protected {
             if let Some((active, cancellation, completed)) = queue.active.clone() {
                 if !active.interactive && !cancellation.is_cancelled() {
                     active.log_provider_work("metadata_queue_preempted");
                     cancellation.cancel();
-                    queue
-                        .pending
-                        .merge(active.remaining(&completed.lock(), true));
+                    queue.pending.merge(active.remaining(&completed.lock(), true));
                     queue.bound_targets();
                 }
             }
         }
-        if queue.running
-            || queue.pauses > 0
-            || (queue.pending.is_empty() && queue.priority.is_empty())
-        {
+
+        if queue.running || queue.pauses > 0 || (queue.pending.is_empty() && queue.priority.is_empty()) {
             return false;
         }
+
         queue.running = true;
         true
     }
@@ -443,9 +425,8 @@ impl MetadataCoordinator {
             queue.running = false;
             return None;
         }
-        let request = if queue.priority.is_empty()
-            || (!queue.pending.is_empty() && queue.interactive_burst >= INTERACTIVE_BURST)
-        {
+
+        let request = if queue.priority.is_empty() || (!queue.pending.is_empty() && queue.interactive_burst >= INTERACTIVE_BURST) {
             // A background turn after a foreground burst must complete its
             // configured phase budget, rather than being immediately cancelled
             // by the next foreground arrival and restarting at the first ID.
@@ -460,6 +441,7 @@ impl MetadataCoordinator {
         let token = CancellationToken::new();
         request.log_provider_work("metadata_queue_started");
         queue.active = Some((request.clone(), token.clone(), Default::default()));
+
         Some((request, token))
     }
 
@@ -472,9 +454,7 @@ impl MetadataCoordinator {
                 "metadata_queue_completed"
             });
             if !cancellation.is_cancelled() {
-                queue
-                    .deferred
-                    .merge(active.remaining(&completed.lock(), false));
+                queue.deferred.merge(active.remaining(&completed.lock(), false));
                 queue.bound_targets();
             }
         }
@@ -493,6 +473,7 @@ impl MetadataCoordinator {
             queue.priority = Request::default();
             queue.deferred = Request::default();
         }
+
         if let Some((active, token, completed)) = queue.active.clone() {
             token.cancel();
             if !reset {
@@ -504,6 +485,7 @@ impl MetadataCoordinator {
                 }
             }
         }
+
         queue.bound_targets();
     }
 
@@ -512,12 +494,11 @@ impl MetadataCoordinator {
         queue.pauses = queue.pauses.saturating_sub(1);
         tracing::debug!(target: "metadata_external", event = "metadata_queue_resumed",
             remaining_pauses = queue.pauses, "External metadata queue resume checked");
-        if queue.running
-            || queue.pauses > 0
-            || (queue.pending.is_empty() && queue.priority.is_empty())
-        {
+
+        if queue.running || queue.pauses > 0 || (queue.pending.is_empty() && queue.priority.is_empty()) {
             return false;
         }
+
         queue.running = true;
         true
     }
@@ -538,6 +519,7 @@ impl MetadataCoordinator {
                 queue.pending.merge(active);
             }
         }
+
         queue.bound_targets();
         update();
     }
@@ -567,12 +549,14 @@ mod tests {
             let state = queue.queue.lock();
             assert_eq!(state.priority.artists.total(0), MAX_QUEUED_IDS);
         }
+
         for _ in 0..INTERACTIVE_BURST {
             let (request, _) = queue.next().unwrap();
             assert!(request.interactive);
             assert_eq!(request.artists.total(0), INTERACTIVE_BATCH_IDS);
             queue.complete();
         }
+
         assert_eq!(queue.next().unwrap().0, Request::sweep(false));
     }
 
@@ -697,10 +681,7 @@ mod tests {
             })
             .await;
         queue.complete();
-        assert!(
-            queue.next().is_none(),
-            "a phase budget must not immediately start another phase budget"
-        );
+        assert!(queue.next().is_none(), "a phase budget must not immediately start another phase budget");
         assert!(queue.submit(artist("c")));
         let next = queue.next().unwrap().0;
         assert!(!next.artists.contains("a"));

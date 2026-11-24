@@ -1,5 +1,6 @@
 //! Production collection stream/store/auth checks with no listening socket or
 //! audio codec. The imported modules also provide focused store unit tests.
+
 #![allow(dead_code, unused_imports)]
 
 #[path = "../src/api/account.rs"]
@@ -10,7 +11,7 @@ mod account_events;
 mod account_http_cases;
 #[path = "../src/api/account_sync.rs"]
 mod account_sync;
-#[path = "../src/auth.rs"]
+#[path = "../src/auth/mod.rs"]
 mod auth;
 #[path = "../src/http.rs"]
 mod http;
@@ -26,9 +27,9 @@ mod process_metrics;
 mod security_protocol;
 #[path = "../src/shutdown.rs"]
 mod shutdown;
-#[path = "../src/stats_store.rs"]
+#[path = "../src/stats_store/mod.rs"]
 mod stats_store;
-#[path = "../src/user_data.rs"]
+#[path = "../src/user_data/mod.rs"]
 mod user_data;
 
 mod state {
@@ -75,17 +76,14 @@ mod state {
         pub status: &'static str,
     }
 
-    pub type JsonResult<T> =
-        Result<axum::Json<T>, (axum::http::StatusCode, axum::Json<ErrorResponse>)>;
+    pub type JsonResult<T> = Result<axum::Json<T>, (axum::http::StatusCode, axum::Json<ErrorResponse>)>;
 }
 
-fn library_or_json_error(
-    state: &state::AppState,
-) -> Result<library::Library, (axum::http::StatusCode, axum::Json<state::ErrorResponse>)> {
-    state.library_state.read().library.clone().ok_or_else(|| {
-        http::json_error(
-            axum::http::StatusCode::SERVICE_UNAVAILABLE,
-            "library unavailable",
-        )
-    })
+fn library_or_json_error(state: &state::AppState) -> Result<library::Library, (axum::http::StatusCode, axum::Json<state::ErrorResponse>)> {
+    state
+        .library_state
+        .read()
+        .library
+        .clone()
+        .ok_or_else(|| http::json_error(axum::http::StatusCode::SERVICE_UNAVAILABLE, "library unavailable"))
 }

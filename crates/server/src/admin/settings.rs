@@ -18,37 +18,23 @@ use axum::{
 };
 use tracing::warn;
 
-use crate::admin::presentation::{
-    apply_template, escape_html, html_error, load_template, render_admin_response, truncate_text,
-    PageLayout,
-};
+use super::{admin_user_from_headers, is_admin, require_admin_json};
+use crate::admin::presentation::{apply_template, escape_html, html_error, load_template, render_admin_response, truncate_text, PageLayout};
 use crate::assets::clear_provider_metadata_assets;
-use crate::config::{
-    new_music_root_id, normalize_music_roots, resolve_path, save_config, MetadataSourceConfig,
-    MusicRootConfig,
-};
-use crate::external::{self, ExternalSource};
+use crate::config::{new_music_root_id, normalize_music_roots, resolve_path, save_config, MetadataSourceConfig, MusicRootConfig};
+use crate::external;
 use crate::http::{html_response, json_error_response, json_ok_response, redirect_to, wants_json};
-use crate::metadata_sources::{new_source_id, parse_provider, source_fields_from_parts};
+use crate::metadata_sources::{new_source_id, ProviderInput, SourceInputError};
 use crate::scan::{apply_music_roots_update, start_rescan};
 use crate::state::{
-    AppState, DebugLogToggleForm, MetadataSourceForm, MetadataTestForm, MetadataToggleForm,
-    MusicRootForm, MusicRootUpdateForm, SettingsForm, SettingsQuery,
+    AppState, DebugLogToggleForm, MetadataSourceForm, MetadataToggleForm, MusicRootForm, MusicRootUpdateForm, SettingsForm, SettingsQuery,
 };
-
-use super::{admin_user_from_headers, is_admin};
 
 pub async fn admin_restart(State(state): State<AppState>, headers: HeaderMap) -> Response {
     let user = match admin_user_from_headers(&state, &headers) {
         Ok(Some(user)) => user,
         Ok(None) => return redirect_to("/login"),
-        Err(err) => {
-            return html_error(
-                &state,
-                StatusCode::INTERNAL_SERVER_ERROR,
-                format!("auth error: {}", err),
-            )
-        }
+        Err(err) => return html_error(&state, StatusCode::INTERNAL_SERVER_ERROR, format!("auth error: {}", err)),
     };
     if !is_admin(&user) {
         return html_error(&state, StatusCode::FORBIDDEN, "forbidden".to_string());
@@ -67,13 +53,7 @@ pub async fn admin_shutdown(State(state): State<AppState>, headers: HeaderMap) -
     let user = match admin_user_from_headers(&state, &headers) {
         Ok(Some(user)) => user,
         Ok(None) => return redirect_to("/login"),
-        Err(err) => {
-            return html_error(
-                &state,
-                StatusCode::INTERNAL_SERVER_ERROR,
-                format!("auth error: {}", err),
-            )
-        }
+        Err(err) => return html_error(&state, StatusCode::INTERNAL_SERVER_ERROR, format!("auth error: {}", err)),
     };
     if !is_admin(&user) {
         return html_error(&state, StatusCode::FORBIDDEN, "forbidden".to_string());
@@ -87,28 +67,20 @@ pub async fn admin_shutdown(State(state): State<AppState>, headers: HeaderMap) -
             if shutdown.is_cancelled() {
                 return Err("server is already shutting down".to_string());
             }
+
             auth.clear_sessions().map_err(|error| error.to_string())?;
             // The worker owns scheduling, including if the response is dropped.
             crate::process_control::after_response(shutdown, false);
             Ok::<(), String>(())
         })
         .await;
-    if let Err(err) = mutation
-        .map_err(|error| error.to_string())
-        .and_then(|result| result)
-    {
+    if let Err(err) = mutation.map_err(|error| error.to_string()).and_then(|result| result) {
         if wants_json(&headers) {
-            return json_error_response(
-                StatusCode::INTERNAL_SERVER_ERROR,
-                format!("shutdown failed: {}", err),
-            );
+            return json_error_response(StatusCode::INTERNAL_SERVER_ERROR, format!("shutdown failed: {}", err));
         }
+
         // Redirect to home with error if possible, or just error page
-        return html_error(
-            &state,
-            StatusCode::INTERNAL_SERVER_ERROR,
-            format!("shutdown failed: {}", err),
-        );
+        return html_error(&state, StatusCode::INTERNAL_SERVER_ERROR, format!("shutdown failed: {}", err));
     }
 
     if wants_json(&headers) {
@@ -118,28 +90,20 @@ pub async fn admin_shutdown(State(state): State<AppState>, headers: HeaderMap) -
     }
 }
 
-pub async fn admin_settings(
-    State(state): State<AppState>,
-    headers: HeaderMap,
-    Query(query): Query<SettingsQuery>,
-) -> Response {
+pub async fn admin_settings(State(state): State<AppState>, headers: HeaderMap, Query(query): Query<SettingsQuery>) -> Response {
     if !state.auth.has_admin().unwrap_or(false) {
         return redirect_to("/setup");
     }
+
     let user = match admin_user_from_headers(&state, &headers) {
         Ok(Some(user)) => user,
         Ok(None) => return redirect_to("/login"),
-        Err(err) => {
-            return html_error(
-                &state,
-                StatusCode::INTERNAL_SERVER_ERROR,
-                format!("auth error: {}", err),
-            )
-        }
+        Err(err) => return html_error(&state, StatusCode::INTERNAL_SERVER_ERROR, format!("auth error: {}", err)),
     };
     if !is_admin(&user) {
         return html_error(&state, StatusCode::FORBIDDEN, "forbidden".to_string());
     }
+
     let message = query
         .message
         .as_deref()
@@ -149,21 +113,11 @@ pub async fn admin_settings(
     admin_settings_page(&state, message)
 }
 
-pub async fn admin_update_settings(
-    State(state): State<AppState>,
-    headers: HeaderMap,
-    Form(form): Form<SettingsForm>,
-) -> Response {
+pub async fn admin_update_settings(State(state): State<AppState>, headers: HeaderMap, Form(form): Form<SettingsForm>) -> Response {
     let user = match admin_user_from_headers(&state, &headers) {
         Ok(Some(user)) => user,
         Ok(None) => return redirect_to("/login"),
-        Err(err) => {
-            return html_error(
-                &state,
-                StatusCode::INTERNAL_SERVER_ERROR,
-                format!("auth error: {}", err),
-            )
-        }
+        Err(err) => return html_error(&state, StatusCode::INTERNAL_SERVER_ERROR, format!("auth error: {}", err)),
     };
     if !is_admin(&user) {
         return html_error(&state, StatusCode::FORBIDDEN, "forbidden".to_string());
@@ -176,54 +130,38 @@ pub async fn admin_update_settings(
             if wants_json(&headers) {
                 return json_error_response(StatusCode::BAD_REQUEST, message);
             }
+
             return admin_settings_page(&state, Some(message));
         }
     };
 
     if let Err(err) = save_config(&state.config_path, &config) {
         if wants_json(&headers) {
-            return json_error_response(
-                StatusCode::INTERNAL_SERVER_ERROR,
-                format!("save failed: {}", err),
-            );
+            return json_error_response(StatusCode::INTERNAL_SERVER_ERROR, format!("save failed: {}", err));
         }
+
         return admin_settings_page(&state, Some(format!("save failed: {}", err)));
     }
 
-    state
-        .metadata_coordinator
-        .reconfigure(|| *state.config.write() = config);
-    if let Err(err) = state
-        .log_control
-        .set_debug_enabled(form.log_debug_enabled.is_some())
-    {
+    state.metadata_coordinator.reconfigure(|| *state.config.write() = config);
+    if let Err(err) = state.log_control.set_debug_enabled(form.log_debug_enabled.is_some()) {
         warn!("Failed to update debug logging filter: {}", err);
     }
+
     if wants_json(&headers) {
-        Json(serde_json::json!({ "ok": true, "message": "Saved. Restart the server to apply bind address, port or index path changes." }))
-            .into_response()
+        Json(serde_json::json!({
+            "ok": true,
+            "message": "Saved. Restart the server to apply bind address, port or index path changes."
+        }))
+        .into_response()
     } else {
         admin_settings_page(&state, None)
     }
 }
 
-pub async fn admin_add_music_root(
-    State(state): State<AppState>,
-    headers: HeaderMap,
-    Form(form): Form<MusicRootForm>,
-) -> Response {
-    let user = match admin_user_from_headers(&state, &headers) {
-        Ok(Some(user)) => user,
-        Ok(None) => return json_error_response(StatusCode::UNAUTHORIZED, "unauthorized"),
-        Err(err) => {
-            return json_error_response(
-                StatusCode::INTERNAL_SERVER_ERROR,
-                format!("auth error: {}", err),
-            )
-        }
-    };
-    if !is_admin(&user) {
-        return json_error_response(StatusCode::FORBIDDEN, "forbidden");
+pub async fn admin_add_music_root(State(state): State<AppState>, headers: HeaderMap, Form(form): Form<MusicRootForm>) -> Response {
+    if let Err(response) = require_admin_json(&state, &headers) {
+        return response;
     }
 
     let path = form.path.trim();
@@ -246,6 +184,7 @@ pub async fn admin_add_music_root(
     if let Err(err) = save_config(&state.config_path, &config) {
         return json_error_response(StatusCode::INTERNAL_SERVER_ERROR, format!("{}", err));
     }
+
     *state.config.write() = config.clone();
     apply_music_roots_update(state.clone(), &config.music_roots, true);
 
@@ -259,18 +198,8 @@ pub async fn admin_update_music_root(
     AxumPath(root_id): AxumPath<String>,
     Form(form): Form<MusicRootUpdateForm>,
 ) -> Response {
-    let user = match admin_user_from_headers(&state, &headers) {
-        Ok(Some(user)) => user,
-        Ok(None) => return json_error_response(StatusCode::UNAUTHORIZED, "unauthorized"),
-        Err(err) => {
-            return json_error_response(
-                StatusCode::INTERNAL_SERVER_ERROR,
-                format!("auth error: {}", err),
-            )
-        }
-    };
-    if !is_admin(&user) {
-        return json_error_response(StatusCode::FORBIDDEN, "forbidden");
+    if let Err(response) = require_admin_json(&state, &headers) {
+        return response;
     }
 
     let path = form.path.trim();
@@ -284,17 +213,14 @@ pub async fn admin_update_music_root(
         if root.id == root_id {
             return false;
         }
+
         music_root_key(&state.config_path, &root.path) == candidate
     });
     if duplicate {
         return json_error_response(StatusCode::BAD_REQUEST, "music root already added");
     }
 
-    let target = match config
-        .music_roots
-        .iter_mut()
-        .find(|root| root.id == root_id)
-    {
+    let target = match config.music_roots.iter_mut().find(|root| root.id == root_id) {
         Some(root) => root,
         None => {
             return json_error_response(StatusCode::NOT_FOUND, "music root not found");
@@ -308,6 +234,7 @@ pub async fn admin_update_music_root(
     if let Err(err) = save_config(&state.config_path, &config) {
         return json_error_response(StatusCode::INTERNAL_SERVER_ERROR, format!("{}", err));
     }
+
     *state.config.write() = config.clone();
     apply_music_roots_update(state.clone(), &config.music_roots, true);
 
@@ -318,95 +245,69 @@ pub async fn admin_update_music_root(
     }
 }
 
-pub async fn admin_delete_music_root(
-    State(state): State<AppState>,
-    headers: HeaderMap,
-    AxumPath(root_id): AxumPath<String>,
-) -> Response {
-    let user = match admin_user_from_headers(&state, &headers) {
-        Ok(Some(user)) => user,
-        Ok(None) => return json_error_response(StatusCode::UNAUTHORIZED, "unauthorized"),
-        Err(err) => {
-            return json_error_response(
-                StatusCode::INTERNAL_SERVER_ERROR,
-                format!("auth error: {}", err),
-            )
-        }
-    };
-    if !is_admin(&user) {
-        return json_error_response(StatusCode::FORBIDDEN, "forbidden");
+pub async fn admin_delete_music_root(State(state): State<AppState>, headers: HeaderMap, AxumPath(root_id): AxumPath<String>) -> Response {
+    if let Err(response) = require_admin_json(&state, &headers) {
+        return response;
     }
 
     let mut config = state.config.read().clone();
     let initial_len = config.music_roots.len();
     config.music_roots.retain(|root| root.id != root_id);
+
     if config.music_roots.len() == initial_len {
         return json_error_response(StatusCode::NOT_FOUND, "music root not found");
     }
+
     normalize_music_roots(&mut config);
 
     if let Err(err) = save_config(&state.config_path, &config) {
         return json_error_response(StatusCode::INTERNAL_SERVER_ERROR, format!("{}", err));
     }
+
     *state.config.write() = config.clone();
     apply_music_roots_update(state.clone(), &config.music_roots, true);
 
     json_ok_response()
 }
 
-pub async fn admin_add_metadata_source(
-    State(state): State<AppState>,
-    headers: HeaderMap,
-    Form(form): Form<MetadataSourceForm>,
-) -> Response {
-    let user = match admin_user_from_headers(&state, &headers) {
-        Ok(Some(user)) => user,
-        Ok(None) => return json_error_response(StatusCode::UNAUTHORIZED, "unauthorized"),
-        Err(err) => {
-            return json_error_response(
-                StatusCode::INTERNAL_SERVER_ERROR,
-                format!("auth error: {}", err),
-            )
-        }
-    };
-    if !is_admin(&user) {
-        return json_error_response(StatusCode::FORBIDDEN, "forbidden");
+impl MetadataSourceForm {
+    fn provider_input(&self) -> Result<ProviderInput<'_>, SourceInputError> {
+        let api_key = self.api_key.as_deref().unwrap_or_default();
+        let user_agent = self.user_agent.as_deref().unwrap_or_default();
+        ProviderInput::parse(&self.provider, api_key, user_agent)
+    }
+}
+
+pub async fn admin_add_metadata_source(State(state): State<AppState>, headers: HeaderMap, Form(form): Form<MetadataSourceForm>) -> Response {
+    if let Err(response) = require_admin_json(&state, &headers) {
+        return response;
     }
 
-    let provider = match parse_provider(&form.provider) {
-        Ok(provider) => provider,
-        Err(err) => return json_error_response(StatusCode::BAD_REQUEST, err),
-    };
-    let (api_key, user_agent) = match source_fields_from_parts(
-        provider,
-        form.api_key.as_deref().unwrap_or(""),
-        form.user_agent.as_deref().unwrap_or(""),
-    ) {
-        Ok(values) => values,
-        Err(err) => return json_error_response(StatusCode::BAD_REQUEST, err),
+    let input = match form.provider_input() {
+        Ok(input) => input,
+        Err(error) => return json_error_response(StatusCode::BAD_REQUEST, error.to_string()),
     };
 
     let mut config = state.config.read().clone();
-    let source = MetadataSourceConfig {
+    let mut source = MetadataSourceConfig {
         id: new_source_id(),
-        provider,
-        enabled: true,
-        api_key,
-        user_agent,
+        ..Default::default()
     };
+    input.apply_to(&mut source);
     config.external_metadata_sources.push(source.clone());
     let sources_enabled = has_enabled_sources(&config.external_metadata_sources);
     config.external_metadata_enabled = sources_enabled;
     config.external_metadata_enrich_on_scan = sources_enabled;
+
     if let Err(err) = save_config(&state.config_path, &config) {
         return json_error_response(StatusCode::INTERNAL_SERVER_ERROR, format!("{}", err));
     }
-    state
-        .metadata_coordinator
-        .reconfigure(|| *state.config.write() = config);
+
+    state.metadata_coordinator.reconfigure(|| *state.config.write() = config);
     if let Some(library) = state.library_state.read().library.clone() {
         crate::scan::start_enrichment_sweep(state.clone(), library, false);
     }
+
     let html = render_metadata_sources(&state, &[source]);
     row_response(&headers, html)
 }
@@ -417,58 +318,34 @@ pub async fn admin_update_metadata_source(
     AxumPath(source_id): AxumPath<String>,
     Form(form): Form<MetadataSourceForm>,
 ) -> Response {
-    let user = match admin_user_from_headers(&state, &headers) {
-        Ok(Some(user)) => user,
-        Ok(None) => return json_error_response(StatusCode::UNAUTHORIZED, "unauthorized"),
-        Err(err) => {
-            return json_error_response(
-                StatusCode::INTERNAL_SERVER_ERROR,
-                format!("auth error: {}", err),
-            )
-        }
-    };
-    if !is_admin(&user) {
-        return json_error_response(StatusCode::FORBIDDEN, "forbidden");
+    if let Err(response) = require_admin_json(&state, &headers) {
+        return response;
     }
 
-    let provider = match parse_provider(&form.provider) {
-        Ok(provider) => provider,
-        Err(err) => return json_error_response(StatusCode::BAD_REQUEST, err),
-    };
-    let (api_key, user_agent) = match source_fields_from_parts(
-        provider,
-        form.api_key.as_deref().unwrap_or(""),
-        form.user_agent.as_deref().unwrap_or(""),
-    ) {
-        Ok(values) => values,
-        Err(err) => return json_error_response(StatusCode::BAD_REQUEST, err),
+    let input = match form.provider_input() {
+        Ok(input) => input,
+        Err(error) => return json_error_response(StatusCode::BAD_REQUEST, error.to_string()),
     };
 
     let mut config = state.config.read().clone();
-    let target = match config
-        .external_metadata_sources
-        .iter_mut()
-        .find(|source| source.id == source_id)
-    {
+    let target = match config.external_metadata_sources.iter_mut().find(|source| source.id == source_id) {
         Some(source) => source,
         None => {
             return json_error_response(StatusCode::NOT_FOUND, "metadata source not found");
         }
     };
-    target.provider = provider;
-    target.api_key = api_key;
-    target.user_agent = user_agent;
+    input.apply_to(target);
     let updated_source = target.clone();
 
     if let Err(err) = save_config(&state.config_path, &config) {
         return json_error_response(StatusCode::INTERNAL_SERVER_ERROR, format!("{}", err));
     }
-    state
-        .metadata_coordinator
-        .reconfigure(|| *state.config.write() = config);
+
+    state.metadata_coordinator.reconfigure(|| *state.config.write() = config);
     if let Some(library) = state.library_state.read().library.clone() {
         crate::scan::start_enrichment_sweep(state.clone(), library, false);
     }
+
     if wants_json(&headers) {
         row_response(&headers, render_metadata_sources(&state, &[updated_source]))
     } else {
@@ -484,34 +361,19 @@ fn row_response(headers: &HeaderMap, html: String) -> Response {
     }
 }
 
-pub async fn admin_delete_metadata_source(
-    State(state): State<AppState>,
-    headers: HeaderMap,
-    AxumPath(source_id): AxumPath<String>,
-) -> Response {
-    let user = match admin_user_from_headers(&state, &headers) {
-        Ok(Some(user)) => user,
-        Ok(None) => return json_error_response(StatusCode::UNAUTHORIZED, "unauthorized"),
-        Err(err) => {
-            return json_error_response(
-                StatusCode::INTERNAL_SERVER_ERROR,
-                format!("auth error: {}", err),
-            )
-        }
-    };
-    if !is_admin(&user) {
-        return json_error_response(StatusCode::FORBIDDEN, "forbidden");
+pub async fn admin_delete_metadata_source(State(state): State<AppState>, headers: HeaderMap, AxumPath(source_id): AxumPath<String>) -> Response {
+    if let Err(response) = require_admin_json(&state, &headers) {
+        return response;
     }
 
     let mut config = state.config.read().clone();
     let initial_len = config.external_metadata_sources.len();
-    config
-        .external_metadata_sources
-        .retain(|source| source.id != source_id);
+    config.external_metadata_sources.retain(|source| source.id != source_id);
 
     if config.external_metadata_sources.len() == initial_len {
         return json_error_response(StatusCode::NOT_FOUND, "metadata source not found");
     }
+
     let sources_enabled = has_enabled_sources(&config.external_metadata_sources);
     config.external_metadata_enabled = sources_enabled;
     config.external_metadata_enrich_on_scan = sources_enabled;
@@ -519,9 +381,8 @@ pub async fn admin_delete_metadata_source(
     if let Err(err) = save_config(&state.config_path, &config) {
         return json_error_response(StatusCode::INTERNAL_SERVER_ERROR, format!("{}", err));
     }
-    state
-        .metadata_coordinator
-        .reconfigure(|| *state.config.write() = config);
+
+    state.metadata_coordinator.reconfigure(|| *state.config.write() = config);
     let library = state.library_state.read().library.clone();
     if let Err(err) = clear_provider_metadata_assets(&state).await {
         warn!(
@@ -530,9 +391,11 @@ pub async fn admin_delete_metadata_source(
             err
         );
     }
+
     if let Some(library) = library {
         start_rescan(state.clone(), library, true);
     }
+
     json_ok_response()
 }
 
@@ -542,26 +405,13 @@ pub async fn admin_toggle_metadata_source(
     AxumPath(source_id): AxumPath<String>,
     Form(form): Form<MetadataToggleForm>,
 ) -> Response {
-    let user = match admin_user_from_headers(&state, &headers) {
-        Ok(Some(user)) => user,
-        Ok(None) => return json_error_response(StatusCode::UNAUTHORIZED, "unauthorized"),
-        Err(err) => {
-            return json_error_response(
-                StatusCode::INTERNAL_SERVER_ERROR,
-                format!("auth error: {}", err),
-            )
-        }
-    };
-    if !is_admin(&user) {
-        return json_error_response(StatusCode::FORBIDDEN, "forbidden");
+    if let Err(response) = require_admin_json(&state, &headers) {
+        return response;
     }
+
     let enabled = form.enabled.is_some();
     let mut config = state.config.read().clone();
-    let target = match config
-        .external_metadata_sources
-        .iter_mut()
-        .find(|source| source.id == source_id)
-    {
+    let target = match config.external_metadata_sources.iter_mut().find(|source| source.id == source_id) {
         Some(source) => source,
         None => {
             return json_error_response(StatusCode::NOT_FOUND, "metadata source not found");
@@ -575,92 +425,48 @@ pub async fn admin_toggle_metadata_source(
     if let Err(err) = save_config(&state.config_path, &config) {
         return json_error_response(StatusCode::INTERNAL_SERVER_ERROR, format!("{}", err));
     }
-    state
-        .metadata_coordinator
-        .reconfigure(|| *state.config.write() = config);
+
+    state.metadata_coordinator.reconfigure(|| *state.config.write() = config);
     if let Some(library) = state.library_state.read().library.clone() {
         crate::scan::start_enrichment_sweep(state.clone(), library, false);
     }
+
     json_ok_response()
 }
 
-pub async fn admin_toggle_debug_logs(
-    State(state): State<AppState>,
-    headers: HeaderMap,
-    Form(form): Form<DebugLogToggleForm>,
-) -> Response {
-    let user = match admin_user_from_headers(&state, &headers) {
-        Ok(Some(user)) => user,
-        Ok(None) => return json_error_response(StatusCode::UNAUTHORIZED, "unauthorized"),
-        Err(err) => {
-            return json_error_response(
-                StatusCode::INTERNAL_SERVER_ERROR,
-                format!("auth error: {}", err),
-            )
-        }
-    };
-    if !is_admin(&user) {
-        return json_error_response(StatusCode::FORBIDDEN, "forbidden");
+pub async fn admin_toggle_debug_logs(State(state): State<AppState>, headers: HeaderMap, Form(form): Form<DebugLogToggleForm>) -> Response {
+    if let Err(response) = require_admin_json(&state, &headers) {
+        return response;
     }
 
     let enabled = form.enabled.is_some();
     let mut config = state.config.read().clone();
     config.log_debug_enabled = enabled;
+
     if let Err(err) = save_config(&state.config_path, &config) {
         return json_error_response(StatusCode::INTERNAL_SERVER_ERROR, format!("{}", err));
     }
+
     *state.config.write() = config;
     if let Err(err) = state.log_control.set_debug_enabled(enabled) {
         warn!("Failed to update debug logging filter: {}", err);
     }
+
     json_ok_response()
 }
 
-pub async fn admin_test_metadata_source(
-    State(state): State<AppState>,
-    headers: HeaderMap,
-    Form(form): Form<MetadataTestForm>,
-) -> Response {
-    let user = match admin_user_from_headers(&state, &headers) {
-        Ok(Some(user)) => user,
-        Ok(None) => return json_error_response(StatusCode::UNAUTHORIZED, "unauthorized"),
-        Err(err) => {
-            return json_error_response(
-                StatusCode::INTERNAL_SERVER_ERROR,
-                format!("auth error: {}", err),
-            )
-        }
-    };
-    if !is_admin(&user) {
-        return json_error_response(StatusCode::FORBIDDEN, "forbidden");
+pub async fn admin_test_metadata_source(State(state): State<AppState>, headers: HeaderMap, Form(form): Form<MetadataSourceForm>) -> Response {
+    if let Err(response) = require_admin_json(&state, &headers) {
+        return response;
     }
-    let provider = match parse_provider(&form.provider) {
-        Ok(provider) => provider,
-        Err(err) => return json_error_response(StatusCode::BAD_REQUEST, err),
+
+    let input = match form.provider_input() {
+        Ok(input) => input,
+        Err(error) => return json_error_response(StatusCode::BAD_REQUEST, error.to_string()),
     };
-    let (api_key, user_agent) = match source_fields_from_parts(
-        provider,
-        form.api_key.as_deref().unwrap_or(""),
-        form.user_agent.as_deref().unwrap_or(""),
-    ) {
-        Ok(values) => values,
-        Err(err) => return json_error_response(StatusCode::BAD_REQUEST, err),
-    };
+
     let timeout = state.config.read().external_metadata_timeout_secs.max(1);
-    let source = ExternalSource {
-        provider,
-        api_key: if api_key.is_empty() {
-            None
-        } else {
-            Some(api_key)
-        },
-        user_agent: if user_agent.is_empty() {
-            None
-        } else {
-            Some(user_agent)
-        },
-        timeout: Duration::from_secs(timeout),
-    };
+    let source = input.external_source(Duration::from_secs(timeout));
     match external::test_source(&state.external_client, &source).await {
         Ok(()) => json_ok_response(),
         Err(err) => json_error_response(StatusCode::BAD_REQUEST, err),
@@ -672,10 +478,12 @@ fn resolve_music_root_path(state: &AppState, path: &str) -> Result<PathBuf, Stri
     if trimmed.is_empty() {
         return Err("music root path is required".to_string());
     }
+
     let resolved = resolve_path(&state.config_path, trimmed);
     if !resolved.exists() {
         return Err(format!("music root not found: {}", resolved.display()));
     }
+
     Ok(resolved)
 }
 
@@ -686,15 +494,11 @@ fn music_root_key(config_path: &PathBuf, value: &str) -> String {
     if cfg!(windows) {
         key = key.to_lowercase();
     }
+
     key
 }
 
-fn music_root_exists(
-    state: &AppState,
-    roots: &[MusicRootConfig],
-    value: &str,
-    skip_id: Option<&str>,
-) -> bool {
+fn music_root_exists(state: &AppState, roots: &[MusicRootConfig], value: &str, skip_id: Option<&str>) -> bool {
     let candidate = music_root_key(&state.config_path, value);
     roots.iter().any(|root| {
         if let Some(id) = skip_id {
@@ -702,21 +506,21 @@ fn music_root_exists(
                 return false;
             }
         }
+
         music_root_key(&state.config_path, &root.path) == candidate
     })
 }
 
 fn render_music_roots(state: &AppState, roots: &[MusicRootConfig]) -> String {
     if roots.is_empty() {
-        return "<p class=\"muted\" id=\"no-music-roots\">No music folders configured.</p>"
-            .to_string();
+        return "<p class=\"muted\" id=\"no-music-roots\">No music folders configured.</p>".to_string();
     }
+
     render_music_root_rows(state, roots)
 }
 
 fn render_music_root_rows(state: &AppState, roots: &[MusicRootConfig]) -> String {
-    let template =
-        load_template(state, "templates/partials/music_root_row.html").unwrap_or_default();
+    let template = load_template(state, "templates/partials/music_root_row.html").unwrap_or_default();
     let mut out = String::new();
     for root in roots {
         let resolved = resolve_path(&state.config_path, &root.path);
@@ -725,11 +529,13 @@ fn render_music_root_rows(state: &AppState, roots: &[MusicRootConfig]) -> String
         if root.id.is_empty() {
             parts.push("Primary root".to_string());
         }
+
         if resolved.exists() {
             parts.push(format!("Resolved: {}", resolved_label));
         } else {
             parts.push(format!("Missing: {}", resolved_label));
         }
+
         let detail = parts.join(" | ");
         out.push_str(&apply_template(
             template.clone(),
@@ -740,6 +546,7 @@ fn render_music_root_rows(state: &AppState, roots: &[MusicRootConfig]) -> String
             ],
         ));
     }
+
     out
 }
 
@@ -747,30 +554,14 @@ fn admin_settings_page(state: &AppState, message: Option<String>) -> Response {
     let config = state.config.read().clone();
     let template = match load_template(state, "templates/settings.html") {
         Ok(template) => template,
-        Err(err) => {
-            return html_error(
-                state,
-                StatusCode::INTERNAL_SERVER_ERROR,
-                format!("template error: {}", err),
-            )
-        }
+        Err(err) => return html_error(state, StatusCode::INTERNAL_SERVER_ERROR, format!("template error: {}", err)),
     };
 
     let config_path = state.config_path.to_string_lossy().to_string();
-    let index_full_path = resolve_path(&state.config_path, &config.index_path)
-        .to_string_lossy()
-        .to_string();
-    let metadata_full_path = resolve_path(&state.config_path, &config.metadata_path)
-        .to_string_lossy()
-        .to_string();
-    let log_full_path = resolve_path(&state.config_path, &config.log_dir)
-        .to_string_lossy()
-        .to_string();
-    let watch_checked = if config.watch_music {
-        "checked".to_string()
-    } else {
-        String::new()
-    };
+    let index_full_path = resolve_path(&state.config_path, &config.index_path).to_string_lossy().to_string();
+    let metadata_full_path = resolve_path(&state.config_path, &config.metadata_path).to_string_lossy().to_string();
+    let log_full_path = resolve_path(&state.config_path, &config.log_dir).to_string_lossy().to_string();
+    let watch_checked = if config.watch_music { "checked".to_string() } else { String::new() };
     let music_roots = render_music_roots(state, &config.music_roots);
     let metadata_sources = render_metadata_sources(state, &config.external_metadata_sources);
     let sources_enabled = has_enabled_sources(&config.external_metadata_sources);
@@ -803,15 +594,9 @@ fn admin_settings_page(state: &AppState, message: Option<String>) -> Response {
             ("metadata_full_path", escape_html(&metadata_full_path)),
             (
                 "backup_max_upload_bytes",
-                config
-                    .metadata_backup_max_archive_mib
-                    .saturating_mul(1024 * 1024)
-                    .to_string(),
+                config.metadata_backup_max_archive_mib.saturating_mul(1024 * 1024).to_string(),
             ),
-            (
-                "backup_upload_limit",
-                super::backup::limit_label(config.metadata_backup_max_archive_mib),
-            ),
+            ("backup_upload_limit", super::backup::limit_label(config.metadata_backup_max_archive_mib)),
             ("log_dir", escape_html(&config.log_dir)),
             ("log_full_path", escape_html(&log_full_path)),
             ("log_debug_checked", log_debug_checked),
@@ -820,10 +605,7 @@ fn admin_settings_page(state: &AppState, message: Option<String>) -> Response {
             ("admin_bind_addr", escape_html(&config.admin_bind_addr)),
             ("quic_port", config.quic_port.to_string()),
             ("watch_checked", watch_checked),
-            (
-                "watch_debounce_secs",
-                config.watch_debounce_secs.to_string(),
-            ),
+            ("watch_debounce_secs", config.watch_debounce_secs.to_string()),
             ("session_ttl_secs", config.session_ttl_secs.to_string()),
             (
                 "stats_collection_checked",
@@ -835,28 +617,14 @@ fn admin_settings_page(state: &AppState, message: Option<String>) -> Response {
             ),
             (
                 "external_enabled_checked",
-                if sources_enabled {
-                    "checked".to_string()
-                } else {
-                    String::new()
-                },
+                if sources_enabled { "checked".to_string() } else { String::new() },
             ),
             ("metadata_sources", metadata_sources),
-            (
-                "external_min_interval_secs",
-                config.external_metadata_min_interval_secs.to_string(),
-            ),
-            (
-                "external_timeout_secs",
-                config.external_metadata_timeout_secs.to_string(),
-            ),
+            ("external_min_interval_secs", config.external_metadata_min_interval_secs.to_string()),
+            ("external_timeout_secs", config.external_metadata_timeout_secs.to_string()),
             (
                 "external_enrich_checked",
-                if sources_enabled {
-                    "checked".to_string()
-                } else {
-                    String::new()
-                },
+                if sources_enabled { "checked".to_string() } else { String::new() },
             ),
             (
                 "external_tag_error_checked",
@@ -866,27 +634,18 @@ fn admin_settings_page(state: &AppState, message: Option<String>) -> Response {
                     String::new()
                 },
             ),
-            (
-                "external_scan_limit",
-                config.external_metadata_scan_limit.to_string(),
-            ),
+            ("external_scan_limit", config.external_metadata_scan_limit.to_string()),
             ("modals", modals),
         ],
     );
-    render_admin_response(
-        state,
-        StatusCode::OK,
-        "Settings",
-        &body,
-        PageLayout::standard(),
-    )
+    render_admin_response(state, StatusCode::OK, "Settings", &body, PageLayout::standard())
 }
 
 fn render_metadata_sources(state: &AppState, sources: &[MetadataSourceConfig]) -> String {
     if sources.is_empty() {
-        return "<p class=\"muted\" id=\"no-metadata-sources\">No metadata sources configured.</p>"
-            .to_string();
+        return "<p class=\"muted\" id=\"no-metadata-sources\">No metadata sources configured.</p>".to_string();
     }
+
     let template = load_template(state, "templates/partials/source_row.html").unwrap_or_default();
     let mut out = String::new();
     for source in sources {
@@ -923,6 +682,7 @@ fn render_metadata_sources(state: &AppState, sources: &[MetadataSourceConfig]) -
             ],
         ));
     }
+
     out
 }
 
@@ -953,21 +713,14 @@ mod response_tests {
         let html = "<tr data-id=\"root-1\"><td>Music &amp; More</td></tr>".to_string();
         let mut headers = HeaderMap::new();
         let response = super::row_response(&headers, html.clone());
-        assert_eq!(
-            response.headers()[header::CONTENT_TYPE],
-            "text/html; charset=utf-8"
-        );
-        let body = axum::body::to_bytes(response.into_body(), usize::MAX)
-            .await
-            .unwrap();
+        assert_eq!(response.headers()[header::CONTENT_TYPE], "text/html; charset=utf-8");
+        let body = axum::body::to_bytes(response.into_body(), usize::MAX).await.unwrap();
         assert_eq!(body.as_ref(), html.as_bytes());
 
         headers.insert(header::ACCEPT, HeaderValue::from_static("application/json"));
         let response = super::row_response(&headers, html.clone());
         assert_eq!(response.headers()[header::CONTENT_TYPE], "application/json");
-        let body = axum::body::to_bytes(response.into_body(), usize::MAX)
-            .await
-            .unwrap();
+        let body = axum::body::to_bytes(response.into_body(), usize::MAX).await.unwrap();
         let value: serde_json::Value = serde_json::from_slice(&body).unwrap();
         assert_eq!(value["ok"], true);
         assert_eq!(value["html"], html);

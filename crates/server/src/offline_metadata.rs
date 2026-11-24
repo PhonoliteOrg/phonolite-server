@@ -1,11 +1,13 @@
 //! Versioned metadata contract shared by downloads and persisted job snapshots.
 //! This module has no HTTP or application-state dependency.
-use crate::library_views::{
-    build_album_view, build_artist_views, build_track_views, AlbumView, ArtistView, TrackView,
-};
+
+use std::collections::HashSet;
+
 use common::Track;
 use serde::{Deserialize, Serialize};
-use std::collections::HashSet;
+
+use crate::library_views::{build_album_view, build_artist_views, build_track_views, AlbumView, ArtistView, LibraryViewError, TrackView};
+
 pub(crate) const OFFLINE_METADATA_SCHEMA_VERSION: u32 = 6;
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -23,18 +25,13 @@ pub(crate) fn offline_metadata_for_track(
     track: &Track,
     liked_set: &HashSet<String>,
     playlist_set: &HashSet<String>,
-) -> Result<OfflineTrackMetadata, String> {
+) -> Result<OfflineTrackMetadata, LibraryViewError> {
     let album = library
         .get_album(&track.album_id)
-        .map_err(|err| format!("library error: {}", err))?
-        .ok_or_else(|| "album not found".to_string())?;
-    let mut tracks = build_track_views(
-        library,
-        std::slice::from_ref(track),
-        liked_set,
-        playlist_set,
-    )?;
-    let track = tracks.pop().ok_or_else(|| "track not found".to_string())?;
+        .map_err(LibraryViewError::Lookup)?
+        .ok_or(LibraryViewError::AlbumNotFound)?;
+    let mut tracks = build_track_views(library, std::slice::from_ref(track), liked_set, playlist_set)?;
+    let track = tracks.pop().ok_or(LibraryViewError::TrackNotFound)?;
     let album = build_album_view(library, album)?;
     let mut artist_ids = vec![track.artist_id.clone()];
     for credit in album.artist_credits.iter().chain(&track.artist_credits) {
@@ -42,21 +39,23 @@ pub(crate) fn offline_metadata_for_track(
             artist_ids.push(credit.artist_id.clone());
         }
     }
+
     let contributors = artist_ids
         .iter()
         .map(|id| {
             library
                 .get_artist(id)
-                .map_err(|err| format!("library error: {}", err))?
-                .ok_or_else(|| format!("artist not found: {id}"))
+                .map_err(LibraryViewError::Lookup)?
+                .ok_or_else(|| LibraryViewError::ContributorNotFound(id.clone()))
         })
-        .collect::<Result<Vec<_>, String>>()?;
+        .collect::<Result<Vec<_>, LibraryViewError>>()?;
     let artists = build_artist_views(library, contributors)?;
     let artist = artists
         .iter()
         .find(|artist| artist.id == track.artist_id)
         .cloned()
-        .ok_or_else(|| "artist not found".to_string())?;
+        .ok_or(LibraryViewError::ArtistNotFound)?;
+
     Ok(OfflineTrackMetadata {
         schema_version: OFFLINE_METADATA_SCHEMA_VERSION,
         track,
@@ -101,14 +100,7 @@ mod tests {
         let bytes = bincode::serialize(&metadata).unwrap();
         assert_eq!(
             bytes,
-            bincode::serialize(&(
-                6_u32,
-                &metadata.track,
-                &metadata.album,
-                &metadata.artist,
-                &metadata.artists
-            ))
-            .unwrap()
+            bincode::serialize(&(6_u32, &metadata.track, &metadata.album, &metadata.artist, &metadata.artists)).unwrap()
         );
         let restored: OfflineTrackMetadata = bincode::deserialize(&bytes).unwrap();
         assert_eq!(serde_json::to_value(restored).unwrap(), expected);
@@ -117,10 +109,7 @@ mod tests {
         let mut legacy = expected;
         legacy["schema_version"] = serde_json::json!(5);
         legacy.as_object_mut().unwrap().remove("artists");
-        legacy["artist"]
-            .as_object_mut()
-            .unwrap()
-            .remove("collab_album_count");
+        legacy["artist"].as_object_mut().unwrap().remove("collab_album_count");
         let restored: OfflineTrackMetadata = serde_json::from_value(legacy).unwrap();
         assert_eq!(restored.schema_version, 5);
         assert!(restored.artists.is_empty());

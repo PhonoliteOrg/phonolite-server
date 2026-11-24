@@ -1,3 +1,5 @@
+use std::sync::Arc;
+
 use axum::{
     extract::{rejection::JsonRejection, DefaultBodyLimit, Extension, FromRef, State},
     http::{header, HeaderMap, HeaderValue, StatusCode},
@@ -7,7 +9,6 @@ use axum::{
     Json, Router,
 };
 use serde::{Deserialize, Deserializer};
-use std::sync::Arc;
 use zeroize::Zeroizing;
 
 use crate::auth::{AuthError, AuthStore};
@@ -43,9 +44,7 @@ pub(crate) struct PasswordChangeRequest {
     new_password: Zeroizing<String>,
 }
 
-fn secret_string<'de, D: Deserializer<'de>>(
-    deserializer: D,
-) -> Result<Zeroizing<String>, D::Error> {
+fn secret_string<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Zeroizing<String>, D::Error> {
     String::deserialize(deserializer).map(Zeroizing::new)
 }
 
@@ -64,22 +63,23 @@ where
 
 async fn password_no_store(request: axum::extract::Request, next: Next) -> Response {
     let mut response = next.run(request).await;
-    response
-        .headers_mut()
-        .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+    response.headers_mut().insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
     response
 }
 
 fn password_bearer(headers: &HeaderMap) -> Option<Zeroizing<String>> {
     let mut values = headers.get_all(header::AUTHORIZATION).iter();
     let value = values.next()?.to_str().ok()?;
+
     if values.next().is_some() {
         return None;
     }
+
     let token = value.strip_prefix("Bearer ")?.trim();
     if token.is_empty() || token.len() > 128 || token.chars().any(char::is_whitespace) {
         return None;
     }
+
     Some(Zeroizing::new(token.to_owned()))
 }
 
@@ -92,21 +92,19 @@ async fn auth_password(
     let Some(Extension(tls)) = tls else {
         return json_error_response(StatusCode::UPGRADE_REQUIRED, "authenticated HTTPS required");
     };
+
     // Cookie sessions intentionally cannot authorize this endpoint: an explicit
     // bearer header keeps browser cross-site requests from changing passwords.
     let Some(token) = password_bearer(&headers) else {
         return json_error_response(StatusCode::UNAUTHORIZED, "unauthorized");
     };
+
     let user = match state.auth.user_from_token(&token) {
         Ok(Some(user)) => user,
         Ok(None) => return json_error_response(StatusCode::UNAUTHORIZED, "unauthorized"),
-        Err(_) => {
-            return json_error_response(
-                StatusCode::INTERNAL_SERVER_ERROR,
-                "password change unavailable",
-            )
-        }
+        Err(_) => return json_error_response(StatusCode::INTERNAL_SERVER_ERROR, "password change unavailable"),
     };
+
     let payload = match payload {
         Ok(Json(payload)) => payload,
         // Never forward deserialization errors, which can contain submitted data.
@@ -119,13 +117,11 @@ async fn auth_password(
             return json_error_response(status, "invalid password change request");
         }
     };
-    let permit = match state
-        .security
-        .reserve_password_change(tls.peer, &user.username.trim().to_ascii_lowercase())
-    {
+    let permit = match state.security.reserve_password_work(tls.peer, &user.username.trim().to_ascii_lowercase()) {
         Ok(permit) => permit,
         Err(status) => return json_error_response(status, "too many password change attempts"),
     };
+
     let auth = state.auth.clone();
     let result = state
         .shutdown
@@ -141,20 +137,14 @@ async fn auth_password(
             state.security.invalidate_user_attempts(&user.id);
             StatusCode::NO_CONTENT.into_response()
         }
-        Ok(Err(AuthError::CurrentPasswordMismatch)) => {
-            json_error_response(StatusCode::FORBIDDEN, "current password is incorrect")
+        Ok(Err(AuthError::CurrentPasswordMismatch)) => json_error_response(StatusCode::FORBIDDEN, "current password is incorrect"),
+        Ok(Err(AuthError::InvalidPassword)) => {
+            json_error_response(StatusCode::BAD_REQUEST, "password must be nonempty and contain at most 1024 UTF-8 bytes")
         }
-        Ok(Err(AuthError::InvalidPassword)) => json_error_response(
-            StatusCode::BAD_REQUEST,
-            "password must be nonempty and contain at most 1024 UTF-8 bytes",
-        ),
         Ok(Err(AuthError::InvalidToken | AuthError::TokenExpired | AuthError::UserNotFound)) => {
             json_error_response(StatusCode::UNAUTHORIZED, "unauthorized")
         }
-        _ => json_error_response(
-            StatusCode::INTERNAL_SERVER_ERROR,
-            "password change unavailable",
-        ),
+        _ => json_error_response(StatusCode::INTERNAL_SERVER_ERROR, "password change unavailable"),
     }
 }
 
@@ -165,26 +155,23 @@ pub async fn auth_logout(State(state): State<AppState>, headers: HeaderMap) -> R
     };
 
     if let Err(err) = state.auth.revoke_session(&token) {
-        return json_error_response(
-            StatusCode::INTERNAL_SERVER_ERROR,
-            format!("auth error: {}", err),
-        );
+        return json_error_response(StatusCode::INTERNAL_SERVER_ERROR, format!("auth error: {}", err));
     }
-    state
-        .process_metrics
-        .network()
-        .clear_playback_session(&token);
+
+    state.process_metrics.network().clear_playback_session(&token);
 
     Json(HealthResponse { status: "ok" }).into_response()
 }
 
 #[cfg(test)]
 mod password_tests {
-    use super::*;
+    use std::{path::PathBuf, time::Duration};
+
     use axum::{body::Body, http::Request};
     use serde_json::json;
-    use std::{path::PathBuf, time::Duration};
     use tower::ServiceExt;
+
+    use super::*;
 
     struct Fixture {
         state: PasswordChangeState,
@@ -192,28 +179,24 @@ mod password_tests {
         token: String,
         _cleanup: TemporaryDatabase,
     }
+
     struct TemporaryDatabase(PathBuf);
+
     impl Drop for TemporaryDatabase {
         fn drop(&mut self) {
             let _ = std::fs::remove_file(&self.0);
         }
     }
+
     impl Fixture {
         fn new() -> Self {
-            let path = std::env::temp_dir().join(format!(
-                "phonolite-password-api-{}.redb",
-                uuid::Uuid::new_v4()
-            ));
-            let auth = AuthStore::new(
-                Arc::new(redb::Database::create(&path).unwrap()),
-                Duration::from_secs(60),
-            );
+            let path = std::env::temp_dir().join(format!("phonolite-password-api-{}.redb", uuid::Uuid::new_v4()));
+            let auth = AuthStore::new(Arc::new(redb::Database::create(&path).unwrap()), Duration::from_secs(60));
             auth.init_tables().unwrap();
-            let user = auth
-                .create_user("listener", "old-password", crate::auth::UserRole::User)
-                .unwrap();
+            let user = auth.create_user("listener", "old-password", crate::auth::UserRole::User).unwrap();
             let token = auth.create_session(&user.id).unwrap().token;
             let security = SecurityState::new(auth.opaque_setup().unwrap());
+
             Self {
                 state: PasswordChangeState {
                     auth,
@@ -225,6 +208,7 @@ mod password_tests {
                 _cleanup: TemporaryDatabase(path),
             }
         }
+
         fn router(&self, tls: bool) -> Router {
             let router = password_router().with_state(self.state.clone());
             if tls {
@@ -237,6 +221,7 @@ mod password_tests {
             }
         }
     }
+
     fn request(token: Option<&str>, body: impl Into<Body>) -> Request<Body> {
         let mut request = Request::builder()
             .method("POST")
@@ -245,25 +230,23 @@ mod password_tests {
         if let Some(token) = token {
             request = request.header(header::AUTHORIZATION, format!("Bearer {token}"));
         }
+
         request.body(body.into()).unwrap()
     }
+
     fn body(current: &str, new: &str) -> String {
         json!({"current_password": current, "new_password": new}).to_string()
     }
+
     async fn check_response(response: Response, status: StatusCode) {
         assert_eq!(response.status(), status);
         assert_eq!(response.headers()[header::CACHE_CONTROL], "no-store");
-        let bytes = axum::body::to_bytes(response.into_body(), 2048)
-            .await
-            .unwrap();
+        let bytes = axum::body::to_bytes(response.into_body(), 2048).await.unwrap();
         let text = std::str::from_utf8(&bytes).unwrap();
-        for secret in [
-            "old-password",
-            "replacement password",
-            "do-not-echo-this-secret",
-        ] {
+        for secret in ["old-password", "replacement password", "do-not-echo-this-secret"] {
             assert!(!text.contains(secret));
         }
+
         if status == StatusCode::NO_CONTENT {
             assert!(bytes.is_empty());
         }
@@ -283,10 +266,7 @@ mod password_tests {
         check_response(
             router
                 .clone()
-                .oneshot(request(
-                    Some(&f.token),
-                    body("incorrect", "replacement password"),
-                ))
+                .oneshot(request(Some(&f.token), body("incorrect", "replacement password")))
                 .await
                 .unwrap(),
             StatusCode::FORBIDDEN,
@@ -295,47 +275,22 @@ mod password_tests {
         check_response(
             router
                 .clone()
-                .oneshot(request(
-                    Some(&f.token),
-                    body("old-password", "replacement password"),
-                ))
+                .oneshot(request(Some(&f.token), body("old-password", "replacement password")))
                 .await
                 .unwrap(),
             StatusCode::NO_CONTENT,
         )
         .await;
-        assert!(f
-            .state
-            .auth
-            .authenticate("listener", "replacement password")
-            .unwrap()
-            .is_some());
-        assert!(f
-            .state
-            .auth
-            .authenticate("listener", "old-password")
-            .unwrap()
-            .is_none());
-        assert!(f
-            .state
-            .auth
-            .user_from_token(&owner_second.token)
-            .unwrap()
-            .is_none());
-        assert!(f
-            .state
-            .auth
-            .user_from_token(&other_session.token)
-            .unwrap()
-            .is_some());
+
+        assert!(f.state.auth.authenticate("listener", "replacement password").unwrap().is_some());
+        assert!(f.state.auth.authenticate("listener", "old-password").unwrap().is_none());
+        assert!(f.state.auth.user_from_token(&owner_second.token).unwrap().is_none());
+        assert!(f.state.auth.user_from_token(&other_session.token).unwrap().is_some());
         assert!(f.state.auth.user_from_token(&f.token).unwrap().is_some());
         check_response(
             router
                 .clone()
-                .oneshot(request(
-                    Some(&f.token),
-                    body("old-password", "another replacement password"),
-                ))
+                .oneshot(request(Some(&f.token), body("old-password", "another replacement password")))
                 .await
                 .unwrap(),
             StatusCode::FORBIDDEN,
@@ -359,35 +314,22 @@ mod password_tests {
         let f = Fixture::new();
         check_response(
             f.router(false)
-                .oneshot(request(
-                    Some(&f.token),
-                    body("old-password", "replacement password"),
-                ))
+                .oneshot(request(Some(&f.token), body("old-password", "replacement password")))
                 .await
                 .unwrap(),
             StatusCode::UPGRADE_REQUIRED,
         )
         .await;
         let mut cookie = request(None, body("old-password", "replacement password"));
-        cookie.headers_mut().insert(
-            header::COOKIE,
-            HeaderValue::from_str(&format!("phonolite_session={}", f.token)).unwrap(),
-        );
-        check_response(
-            f.router(true).oneshot(cookie).await.unwrap(),
-            StatusCode::UNAUTHORIZED,
-        )
-        .await;
+        cookie
+            .headers_mut()
+            .insert(header::COOKIE, HeaderValue::from_str(&format!("phonolite_session={}", f.token)).unwrap());
+        check_response(f.router(true).oneshot(cookie).await.unwrap(), StatusCode::UNAUTHORIZED).await;
         let mut duplicate = request(Some(&f.token), body("old-password", "replacement password"));
-        duplicate.headers_mut().append(
-            header::AUTHORIZATION,
-            HeaderValue::from_str(&format!("Bearer {}", f.token)).unwrap(),
-        );
-        check_response(
-            f.router(true).oneshot(duplicate).await.unwrap(),
-            StatusCode::UNAUTHORIZED,
-        )
-        .await;
+        duplicate
+            .headers_mut()
+            .append(header::AUTHORIZATION, HeaderValue::from_str(&format!("Bearer {}", f.token)).unwrap());
+        check_response(f.router(true).oneshot(duplicate).await.unwrap(), StatusCode::UNAUTHORIZED).await;
     }
 
     #[tokio::test]
@@ -403,27 +345,14 @@ mod password_tests {
                 StatusCode::NO_CONTENT,
             )
             .await;
-            assert!(f
-                .state
-                .auth
-                .authenticate("listener", replacement)
-                .unwrap()
-                .is_some());
+
+            assert!(f.state.auth.authenticate("listener", replacement).unwrap().is_some());
             assert_eq!(
-                f.state
-                    .auth
-                    .authenticate("listener", "old-password")
-                    .unwrap()
-                    .is_some(),
+                f.state.auth.authenticate("listener", "old-password").unwrap().is_some(),
                 replacement == "old-password"
             );
             assert!(f.state.auth.user_from_token(&f.token).unwrap().is_some());
-            assert!(f
-                .state
-                .auth
-                .user_from_token(&second_session.token)
-                .unwrap()
-                .is_none());
+            assert!(f.state.auth.user_from_token(&second_session.token).unwrap().is_none());
         }
     }
 
@@ -432,28 +361,36 @@ mod password_tests {
         let f = Fixture::new();
         let router = f.router(true);
         for payload in [
-            json!({"current_password":"old-password", "new_password":"replacement password", "user_id": "other"}).to_string(),
-            json!({"current_password":"old-password", "new_password":"replacement password", "do-not-echo-this-secret": true}).to_string(),
+            json!({
+                "current_password": "old-password",
+                "new_password": "replacement password",
+                "user_id": "other"
+            })
+            .to_string(),
+            json!({
+                "current_password": "old-password",
+                "new_password": "replacement password",
+                "do-not-echo-this-secret": true
+            })
+            .to_string(),
             "{\"current_password\":\"do-not-echo-this-secret\",\"new_password\": [}".into(),
             body("old-password", ""),
             body("old-password", &"界".repeat(342)),
         ] {
-            check_response(router.clone().oneshot(request(Some(&f.token), payload)).await.unwrap(), StatusCode::BAD_REQUEST).await;
+            check_response(
+                router.clone().oneshot(request(Some(&f.token), payload)).await.unwrap(),
+                StatusCode::BAD_REQUEST,
+            )
+            .await;
         }
+
         check_response(
-            router
-                .oneshot(request(Some(&f.token), "x".repeat(16 * 1024 + 1)))
-                .await
-                .unwrap(),
+            router.oneshot(request(Some(&f.token), "x".repeat(16 * 1024 + 1))).await.unwrap(),
             StatusCode::PAYLOAD_TOO_LARGE,
         )
         .await;
-        assert!(f
-            .state
-            .auth
-            .authenticate("listener", "old-password")
-            .unwrap()
-            .is_some());
+
+        assert!(f.state.auth.authenticate("listener", "old-password").unwrap().is_some());
         assert!(f.state.auth.user_from_token(&f.token).unwrap().is_some());
     }
 }

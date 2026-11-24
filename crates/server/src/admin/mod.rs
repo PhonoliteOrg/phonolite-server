@@ -15,7 +15,7 @@ mod web_assets;
 use crate::state::LibraryStatus;
 use ::library::Library;
 use axum::{
-    extract::State,
+    extract::{DefaultBodyLimit, State},
     http::{HeaderMap, StatusCode},
     middleware,
     response::Response,
@@ -39,19 +39,15 @@ pub fn admin_router(state: AppState, address: std::net::SocketAddr) -> Router {
         .route("/actions/restart", post(settings::admin_restart))
         .route("/actions/shutdown", post(settings::admin_shutdown))
         .merge(settings::security_router())
-        .route(
-            "/setup",
-            get(auth::admin_setup_form).post(auth::admin_setup_submit),
-        )
+        .route("/setup", get(auth::admin_setup_form).post(auth::admin_setup_submit))
         .route(
             "/login",
-            get(auth::admin_login_form).post(auth::admin_login_submit),
+            get(auth::admin_login_form)
+                .post(auth::admin_login_submit)
+                .layer(DefaultBodyLimit::max(4096)),
         )
         .route("/logout", post(auth::admin_logout))
-        .route(
-            "/settings",
-            get(settings::admin_settings).post(settings::admin_update_settings),
-        )
+        .route("/settings", get(settings::admin_settings).post(settings::admin_update_settings))
         .route("/logs", get(logs::admin_logs))
         .route("/performance", get(performance::page))
         .route("/performance/data", get(performance::data))
@@ -59,70 +55,31 @@ pub fn admin_router(state: AppState, address: std::net::SocketAddr) -> Router {
         .route("/logs/tail", get(logs::admin_logs_tail))
         .route("/logs/issues", get(logs::admin_logs_issues))
         .route("/status/library", get(library::admin_library_status))
-        .route(
-            "/settings/metadata/add",
-            post(settings::admin_add_metadata_source),
-        )
-        .route(
-            "/settings/metadata/:source_id/update",
-            post(settings::admin_update_metadata_source),
-        )
-        .route(
-            "/settings/metadata/:source_id/delete",
-            post(settings::admin_delete_metadata_source),
-        )
-        .route(
-            "/settings/metadata/:source_id/toggle",
-            post(settings::admin_toggle_metadata_source),
-        )
-        .route(
-            "/settings/metadata/test",
-            post(settings::admin_test_metadata_source),
-        )
+        .route("/settings/metadata/add", post(settings::admin_add_metadata_source))
+        .route("/settings/metadata/:source_id/update", post(settings::admin_update_metadata_source))
+        .route("/settings/metadata/:source_id/delete", post(settings::admin_delete_metadata_source))
+        .route("/settings/metadata/:source_id/toggle", post(settings::admin_toggle_metadata_source))
+        .route("/settings/metadata/test", post(settings::admin_test_metadata_source))
         .route("/settings/folders", get(settings::admin_browse_folders))
-        .route(
-            "/settings/music-roots/add",
-            post(settings::admin_add_music_root),
-        )
-        .route(
-            "/settings/music-roots/:root_id/update",
-            post(settings::admin_update_music_root),
-        )
-        .route(
-            "/settings/music-roots/:root_id/delete",
-            post(settings::admin_delete_music_root),
-        )
-        .route(
-            "/settings/logging/debug",
-            post(settings::admin_toggle_debug_logs),
-        )
+        .route("/settings/music-roots/add", post(settings::admin_add_music_root))
+        .route("/settings/music-roots/:root_id/update", post(settings::admin_update_music_root))
+        .route("/settings/music-roots/:root_id/delete", post(settings::admin_delete_music_root))
+        .route("/settings/logging/debug", post(settings::admin_toggle_debug_logs))
         .route("/settings/reindex", post(library::admin_reindex))
         .route("/settings/scan", post(library::admin_scan))
         .route("/settings/backup/export", post(backup::export))
         .route("/settings/backup/jobs", get(backup::list_jobs))
         .route("/settings/backup/jobs/:id", get(backup::job_status))
         .route("/settings/backup/jobs/:id/remove", post(backup::remove_job))
-        .route(
-            "/settings/backup/jobs/:id/restore",
-            post(backup::restore_job),
-        )
-        .route(
-            "/settings/backup/jobs/:id/parts/:index",
-            get(backup::download_part),
-        )
+        .route("/settings/backup/jobs/:id/restore", post(backup::restore_job))
+        .route("/settings/backup/jobs/:id/parts/:index", get(backup::download_part))
         .route("/settings/backup/limits", get(backup::limits))
         .route("/settings/backup/preview", post(backup::preview))
         .route("/settings/backup/restore", post(backup::restore))
         .route("/library", get(library::admin_library))
         .route("/covers/albums/:album_id", get(library::admin_album_cover))
-        .route(
-            "/covers/artists/:artist_id",
-            get(library::admin_artist_cover),
-        )
-        .route(
-            "/users",
-            get(users::admin_users).post(users::admin_create_user),
-        )
+        .route("/covers/artists/:artist_id", get(library::admin_artist_cover))
+        .route("/users", get(users::admin_users).post(users::admin_create_user))
         .route("/users/bulk-delete", post(users::admin_bulk_delete))
         .route("/users/activity", get(users::admin_user_activity))
         .route("/users/:user_id/update", post(users::admin_update_user))
@@ -130,41 +87,30 @@ pub fn admin_router(state: AppState, address: std::net::SocketAddr) -> Router {
         .route("/users/:user_id/delete", post(users::admin_delete_user))
         .route("/users/:user_id/sessions/revoke-all", post(users::admin_revoke_sessions))
         .layer(middleware::from_fn(console::console_response))
-        .layer(middleware::from_fn_with_state(
-            state.clone(),
-            admit_catalogue_work,
-        ))
+        .layer(middleware::from_fn_with_state(state.clone(), admit_catalogue_work))
         .layer(middleware::from_fn_with_state(access, admin_origin))
         .layer(middleware::from_fn(crate::metadata_requests::log_request))
         .with_state(state)
 }
 
 /// Administration and API browsing share the same finite workload pools.
-async fn admit_catalogue_work(
-    State(state): State<AppState>,
-    mut request: axum::extract::Request,
-    next: middleware::Next,
-) -> Response {
+async fn admit_catalogue_work(State(state): State<AppState>, mut request: axum::extract::Request, next: middleware::Next) -> Response {
     let path = request.uri().path();
     let artwork = path.starts_with("/covers/");
     if !artwork && path != "/library" {
         return next.run(request).await;
     }
+
     let user = match admin_user_from_headers(&state, request.headers()) {
         Ok(Some(user)) if is_admin(&user) => user,
         _ => return next.run(request).await,
     };
-    let gate = if artwork {
-        &state.resources.artwork
-    } else {
-        &state.resources.catalogue
-    };
+
+    let gate = if artwork { &state.resources.artwork } else { &state.resources.catalogue };
     match gate.acquire(&user.id, &state.shutdown).await {
         Ok(permit) => {
             let permit = std::sync::Arc::new(permit);
-            request
-                .extensions_mut()
-                .insert(std::sync::Arc::clone(&permit));
+            request.extensions_mut().insert(std::sync::Arc::clone(&permit));
             permit.retain_response(next.run(request).await)
         }
         Err(error) => error.response(),
@@ -172,20 +118,15 @@ async fn admit_catalogue_work(
 }
 
 // Binding an interface alone does not stop DNS rebinding or cross-site forms.
-async fn admin_origin(
-    State(access): State<AdminAccess>,
-    request: axum::extract::Request,
-    next: middleware::Next,
-) -> Response {
+async fn admin_origin(State(access): State<AdminAccess>, request: axum::extract::Request, next: middleware::Next) -> Response {
     let Some((host, port)) = request_authority(&request, 443) else {
         return json_error_response(StatusCode::FORBIDDEN, "valid administration host required");
     };
+
     if !access.allows(&host, port) {
-        return json_error_response(
-            StatusCode::FORBIDDEN,
-            "configured administration host required",
-        );
+        return json_error_response(StatusCode::FORBIDDEN, "configured administration host required");
     }
+
     if request.method() != axum::http::Method::GET && request.method() != axum::http::Method::HEAD {
         let origin = request
             .headers()
@@ -195,12 +136,10 @@ async fn admin_origin(
         let with_port = format!("https://{host}:{port}");
         let default_port_origin = format!("https://{host}");
         if origin != with_port && !(port == 443 && origin == default_port_origin) {
-            return json_error_response(
-                StatusCode::FORBIDDEN,
-                "same-origin administration required",
-            );
+            return json_error_response(StatusCode::FORBIDDEN, "same-origin administration required");
         }
     }
+
     next.run(request).await
 }
 
@@ -208,44 +147,43 @@ async fn admin_home(State(state): State<AppState>, headers: HeaderMap) -> Respon
     let has_admin = match state.auth.has_admin() {
         Ok(b) => b,
         Err(err) => {
-            return html_error(
-                &state,
-                StatusCode::INTERNAL_SERVER_ERROR,
-                format!("auth db error: {}", err),
-            );
+            return html_error(&state, StatusCode::INTERNAL_SERVER_ERROR, format!("auth db error: {}", err));
         }
     };
     if !has_admin {
         return redirect_to("/setup");
     }
+
     let user = match admin_user_from_headers(&state, &headers) {
         Ok(Some(user)) => user,
         Ok(None) => return redirect_to("/login"),
-        Err(err) => {
-            return html_error(
-                &state,
-                StatusCode::INTERNAL_SERVER_ERROR,
-                format!("auth error: {}", err),
-            )
-        }
+        Err(err) => return html_error(&state, StatusCode::INTERNAL_SERVER_ERROR, format!("auth error: {}", err)),
     };
     if !is_admin(&user) {
         return html_error(&state, StatusCode::FORBIDDEN, "forbidden".to_string());
     }
+
     redirect_to("/library")
 }
 
 use crate::http::extract_session_cookie;
 
-pub fn admin_user_from_headers(
-    state: &AppState,
-    headers: &HeaderMap,
-) -> Result<Option<AuthUser>, AuthError> {
+pub fn admin_user_from_headers(state: &AppState, headers: &HeaderMap) -> Result<Option<AuthUser>, AuthError> {
     let token = match extract_session_cookie(headers) {
         Some(token) => token,
         None => return Ok(None),
     };
+
     state.auth.user_from_token(&token)
+}
+
+fn require_admin_json(state: &AppState, headers: &HeaderMap) -> Result<(), Response> {
+    match admin_user_from_headers(state, headers) {
+        Ok(Some(user)) if is_admin(&user) => Ok(()),
+        Ok(Some(_)) => Err(json_error_response(StatusCode::FORBIDDEN, "forbidden")),
+        Ok(None) => Err(json_error_response(StatusCode::UNAUTHORIZED, "unauthorized")),
+        Err(error) => Err(json_error_response(StatusCode::INTERNAL_SERVER_ERROR, format!("auth error: {error}"))),
+    }
 }
 
 pub fn is_admin(user: &AuthUser) -> bool {
@@ -287,7 +225,6 @@ pub(crate) fn library_status_message(status: &LibraryStatus) -> String {
 
 #[cfg(test)]
 mod admin_origin_tests {
-    use super::*;
     use axum::{
         body::Body,
         http::{header, Method, Request},
@@ -295,32 +232,21 @@ mod admin_origin_tests {
     };
     use tower::ServiceExt;
 
+    use super::*;
+
     fn protected(address: &str) -> Router {
         Router::new()
             .route("/", any(|| async { StatusCode::NO_CONTENT }))
-            .layer(middleware::from_fn_with_state(
-                AdminAccess::new(address.parse().unwrap()),
-                admin_origin,
-            ))
+            .layer(middleware::from_fn_with_state(AdminAccess::new(address.parse().unwrap()), admin_origin))
     }
 
-    async fn response_status(
-        app: Router,
-        method: Method,
-        host: &str,
-        origin: Option<&str>,
-    ) -> StatusCode {
-        let mut request = Request::builder()
-            .method(method)
-            .uri("/")
-            .header(header::HOST, host);
+    async fn response_status(app: Router, method: Method, host: &str, origin: Option<&str>) -> StatusCode {
+        let mut request = Request::builder().method(method).uri("/").header(header::HOST, host);
         if let Some(origin) = origin {
             request = request.header(header::ORIGIN, origin);
         }
-        app.oneshot(request.body(Body::empty()).unwrap())
-            .await
-            .unwrap()
-            .status()
+
+        app.oneshot(request.body(Body::empty()).unwrap()).await.unwrap().status()
     }
 
     #[tokio::test]
@@ -331,38 +257,13 @@ mod admin_origin_tests {
         for (method, host, origin, expected) in [
             (Method::GET, "localhost:4002", None, StatusCode::NO_CONTENT),
             (Method::GET, "127.0.0.1:4002", None, StatusCode::NO_CONTENT),
-            (
-                Method::POST,
-                "localhost:4002",
-                Some("https://localhost:4002"),
-                StatusCode::NO_CONTENT,
-            ),
-            (
-                Method::POST,
-                "127.0.0.1:4002",
-                Some("https://127.0.0.1:4002"),
-                StatusCode::NO_CONTENT,
-            ),
+            (Method::POST, "localhost:4002", Some("https://localhost:4002"), StatusCode::NO_CONTENT),
+            (Method::POST, "127.0.0.1:4002", Some("https://127.0.0.1:4002"), StatusCode::NO_CONTENT),
             (Method::GET, "localhost:3002", None, StatusCode::FORBIDDEN),
             (Method::GET, "localhost:4003", None, StatusCode::FORBIDDEN),
-            (
-                Method::GET,
-                "evil.example:4002",
-                None,
-                StatusCode::FORBIDDEN,
-            ),
-            (
-                Method::POST,
-                "localhost:4002",
-                Some("https://localhost:4003"),
-                StatusCode::FORBIDDEN,
-            ),
-            (
-                Method::POST,
-                "localhost:4002",
-                Some("http://localhost:4002"),
-                StatusCode::FORBIDDEN,
-            ),
+            (Method::GET, "evil.example:4002", None, StatusCode::FORBIDDEN),
+            (Method::POST, "localhost:4002", Some("https://localhost:4003"), StatusCode::FORBIDDEN),
+            (Method::POST, "localhost:4002", Some("http://localhost:4002"), StatusCode::FORBIDDEN),
             (Method::POST, "localhost:4002", None, StatusCode::FORBIDDEN),
         ] {
             assert_eq!(
@@ -376,13 +277,7 @@ mod admin_origin_tests {
     #[tokio::test]
     async fn admin_access_accepts_selected_ipv4_and_ipv6_bindings_with_same_origin_writes() {
         for (address, method, host, origin, allowed) in [
-            (
-                "192.168.1.10:4002",
-                Method::GET,
-                "192.168.1.10:4002",
-                None,
-                true,
-            ),
+            ("192.168.1.10:4002", Method::GET, "192.168.1.10:4002", None, true),
             (
                 "192.168.1.10:4002",
                 Method::POST,
@@ -390,27 +285,9 @@ mod admin_origin_tests {
                 Some("https://192.168.1.10:4002"),
                 true,
             ),
-            (
-                "192.168.1.10:4002",
-                Method::GET,
-                "192.168.1.11:4002",
-                None,
-                false,
-            ),
-            (
-                "192.168.1.10:4002",
-                Method::GET,
-                "localhost:4002",
-                None,
-                false,
-            ),
-            (
-                "0.0.0.0:4002",
-                Method::POST,
-                "192.168.1.10:4002",
-                Some("https://192.168.1.10:4002"),
-                true,
-            ),
+            ("192.168.1.10:4002", Method::GET, "192.168.1.11:4002", None, false),
+            ("192.168.1.10:4002", Method::GET, "localhost:4002", None, false),
+            ("0.0.0.0:4002", Method::POST, "192.168.1.10:4002", Some("https://192.168.1.10:4002"), true),
             (
                 "0.0.0.0:4002",
                 Method::POST,
@@ -418,64 +295,18 @@ mod admin_origin_tests {
                 Some("https://192.168.1.11:4002"),
                 false,
             ),
-            (
-                "0.0.0.0:4002",
-                Method::POST,
-                "192.168.1.10:4002",
-                Some("http://192.168.1.10:4002"),
-                false,
-            ),
-            (
-                "0.0.0.0:4002",
-                Method::GET,
-                "evil.example:4002",
-                None,
-                false,
-            ),
+            ("0.0.0.0:4002", Method::POST, "192.168.1.10:4002", Some("http://192.168.1.10:4002"), false),
+            ("0.0.0.0:4002", Method::GET, "evil.example:4002", None, false),
             ("0.0.0.0:4002", Method::GET, "[::1]:4002", None, false),
-            (
-                "[fd00::10]:4002",
-                Method::POST,
-                "[fd00::10]:4002",
-                Some("https://[fd00::10]:4002"),
-                true,
-            ),
-            (
-                "[fd00::10]:4002",
-                Method::GET,
-                "[fd00::11]:4002",
-                None,
-                false,
-            ),
+            ("[fd00::10]:4002", Method::POST, "[fd00::10]:4002", Some("https://[fd00::10]:4002"), true),
+            ("[fd00::10]:4002", Method::GET, "[fd00::11]:4002", None, false),
             ("[::1]:4002", Method::GET, "localhost:4002", None, true),
-            (
-                "[::]:4002",
-                Method::POST,
-                "[fd00::10]:4002",
-                Some("https://[fd00::10]:4002"),
-                true,
-            ),
+            ("[::]:4002", Method::POST, "[fd00::10]:4002", Some("https://[fd00::10]:4002"), true),
             ("[::]:4002", Method::GET, "192.168.1.10:4002", None, true),
-            (
-                "0.0.0.0:443",
-                Method::POST,
-                "192.168.1.10",
-                Some("https://192.168.1.10"),
-                true,
-            ),
-            (
-                "0.0.0.0:443",
-                Method::POST,
-                "192.168.1.10:443",
-                Some("https://192.168.1.10"),
-                true,
-            ),
+            ("0.0.0.0:443", Method::POST, "192.168.1.10", Some("https://192.168.1.10"), true),
+            ("0.0.0.0:443", Method::POST, "192.168.1.10:443", Some("https://192.168.1.10"), true),
         ] {
-            let expected = if allowed {
-                StatusCode::NO_CONTENT
-            } else {
-                StatusCode::FORBIDDEN
-            };
+            let expected = if allowed { StatusCode::NO_CONTENT } else { StatusCode::FORBIDDEN };
             assert_eq!(
                 response_status(protected(address), method, host, origin).await,
                 expected,
@@ -492,13 +323,6 @@ mod admin_origin_tests {
             .header(header::HOST, "192.168.1.11:4002")
             .body(Body::empty())
             .unwrap();
-        assert_eq!(
-            protected("0.0.0.0:4002")
-                .oneshot(request)
-                .await
-                .unwrap()
-                .status(),
-            StatusCode::FORBIDDEN
-        );
+        assert_eq!(protected("0.0.0.0:4002").oneshot(request).await.unwrap().status(), StatusCode::FORBIDDEN);
     }
 }

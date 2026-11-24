@@ -1,4 +1,5 @@
 //! Recent quality belongs to an authenticated listener/path, not a track.
+
 use std::collections::HashMap;
 use std::net::IpAddr;
 use std::time::{Duration, Instant};
@@ -37,22 +38,18 @@ impl QualityHistory {
             self.entries.remove(key);
             return None;
         }
+
         Some(quality)
     }
 
     pub fn remember(&mut self, key: ListenerPath, quality: TranscodeQuality, now: Instant) {
-        self.entries
-            .retain(|_, (_, updated)| now.saturating_duration_since(*updated) < LIFETIME);
+        self.entries.retain(|_, (_, updated)| now.saturating_duration_since(*updated) < LIFETIME);
         if !self.entries.contains_key(&key) && self.entries.len() >= MAX_ENTRIES {
-            if let Some(oldest) = self
-                .entries
-                .iter()
-                .min_by_key(|(_, (_, updated))| *updated)
-                .map(|(key, _)| key.clone())
-            {
+            if let Some(oldest) = self.entries.iter().min_by_key(|(_, (_, updated))| *updated).map(|(key, _)| key.clone()) {
                 self.entries.remove(&oldest);
             }
         }
+
         self.entries.insert(key, (quality, now));
     }
 }
@@ -75,18 +72,10 @@ mod tests {
         ] {
             assert!(history.quality(&other, now).is_none());
         }
-        history.remember(
-            key.clone(),
-            TranscodeQuality::Low,
-            now + Duration::from_secs(10),
-        );
-        assert_eq!(
-            history.quality(&key, now + Duration::from_secs(11)),
-            Some(TranscodeQuality::Low)
-        );
-        assert!(history
-            .quality(&key, now + Duration::from_secs(310))
-            .is_none());
+
+        history.remember(key.clone(), TranscodeQuality::Low, now + Duration::from_secs(10));
+        assert_eq!(history.quality(&key, now + Duration::from_secs(11)), Some(TranscodeQuality::Low));
+        assert!(history.quality(&key, now + Duration::from_secs(310)).is_none());
     }
 
     #[test]
@@ -101,9 +90,8 @@ mod tests {
                 now + Duration::from_millis(index as u64),
             );
         }
+
         assert_eq!(history.entries.len(), MAX_ENTRIES);
-        assert!(history
-            .quality(&ListenerPath::new("0", "device", address), now)
-            .is_none());
+        assert!(history.quality(&ListenerPath::new("0", "device", address), now).is_none());
     }
 }
