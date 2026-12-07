@@ -376,6 +376,7 @@ where
     T: Send + 'static,
     F: FnOnce() -> Result<T, String> + Send + 'static,
 {
+    crate::workers::note_playback();
     let permit = tokio::select! {
         biased;
         _ = shutdown.cancelled() => return Err("server shutting down".into()),

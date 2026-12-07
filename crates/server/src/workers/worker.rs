@@ -70,6 +70,11 @@ impl Job {
         }
     }
 
+    /// Scan and artwork work can wait; a range transcode feeds a listener.
+    fn is_background(&self) -> bool {
+        !matches!(self, Self::Transcode { .. })
+    }
+
     #[cfg(not(test))]
     fn name(&self) -> &'static str {
         match self {
@@ -108,6 +113,10 @@ pub(crate) fn dispatch_if_worker() -> Option<Result<(), String>> {
         }
 
         let request = read_request(&mut io::stdin().lock())?;
+        if request.job.is_background() {
+            super::load::enter_background();
+        }
+
         // The parent retains stdin for the whole job. If it dies abruptly,
         // stop native parsing/decoding here rather than leaving an orphan.
         std::thread::Builder::new()
@@ -691,6 +700,7 @@ pub(crate) async fn transcode(
     writer: CacheWriter,
     permit: tokio::sync::OwnedSemaphorePermit,
 ) -> Result<(), String> {
+    super::load::note_playback();
     let collector = Collector {
         writer: Some(writer),
         _permit: Some(permit),
@@ -728,8 +738,10 @@ impl TagSlot {
                 return Err("server shutting down".into());
             }
 
+            // Re-read each attempt so the scanner backs off as soon as a
+            // listener starts; running readers finish their current file.
             let count = TAG_CHILDREN.load(Ordering::Acquire);
-            if count < 16
+            if count < super::load::tag_reader_limit()
                 && TAG_CHILDREN
                     .compare_exchange(count, count + 1, Ordering::AcqRel, Ordering::Acquire)
                     .is_ok()

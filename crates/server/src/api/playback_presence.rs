@@ -38,6 +38,9 @@ pub(crate) async fn report(
             PresenceError::InvalidClientId => json_error(StatusCode::BAD_REQUEST, "invalid client_id"),
             PresenceError::Capacity => json_error(StatusCode::TOO_MANY_REQUESTS, "too many playback clients"),
         })?;
+    if accepted && request.playing {
+        crate::workers::note_playback();
+    }
 
     Ok(Json(PresenceResponse { accepted }))
 }

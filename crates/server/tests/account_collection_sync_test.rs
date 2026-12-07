@@ -32,6 +32,10 @@ mod stats_store;
 #[path = "../src/user_data/mod.rs"]
 mod user_data;
 
+mod workers {
+    pub(crate) fn note_playback() {}
+}
+
 mod state {
     use serde::{Deserialize, Serialize};
 

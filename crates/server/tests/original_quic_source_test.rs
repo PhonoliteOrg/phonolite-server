@@ -6,3 +6,7 @@
 mod shutdown;
 #[path = "../src/quic/source/mod.rs"]
 mod source;
+
+mod workers {
+    pub(crate) fn note_playback() {}
+}
