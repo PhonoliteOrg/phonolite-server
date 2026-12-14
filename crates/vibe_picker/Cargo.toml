@@ -1,0 +1,13 @@
+[package]
+name = "vibe_picker"
+version = "0.1.0"
+edition = "2021"
+description = "Picks the next song for VIBE shuffle from how the listener treated the songs before it."
+# One test entry, tests/main.rs, whose modules mirror the crate.
+autotests = false
+
+[dependencies]
+
+[[test]]
+name = "behaviour"
+path = "tests/main.rs"

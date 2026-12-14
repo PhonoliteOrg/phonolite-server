@@ -10,6 +10,7 @@ The [Rust standards](RUST-STANDARDS.md) apply to this Cargo workspace. Each memb
 | `metadata` | Reading tags and embedded artwork from media | [Metadata reader](crates/metadata/src/lib.rs) |
 | `library` | Catalogue indexing, queries, and persistent storage | [Library API](crates/library/src/lib.rs) and [write admission](crates/library/src/write_admission.rs) |
 | `codecs_ffi` | Rust ownership of native Opus encoder and decoder handles | [Opus wrappers](crates/codecs_ffi/src/opus.rs) |
+| `vibe_picker` | VIBE shuffle's song choice, shared by the server and the app, with no I/O or dependencies | [Picker API](crates/vibe_picker/src/lib.rs) |
 | `server` | Process assembly, transport adapters, and server-owned workflows | [Entry point](crates/server/src/main.rs), [HTTP API](crates/server/src/api/mod.rs), and [shutdown coordination](crates/server/src/shutdown.rs) |
 | `tools` | The import command that calls into the library | [Import tool](tools/import_scan.rs) |
 
