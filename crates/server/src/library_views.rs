@@ -422,7 +422,7 @@ mod tests {
         assert_eq!(track_views[0].artist_id, artist_ids[0]);
         assert_eq!(track_views[0].artist_ids, artist_ids);
 
-        let metadata = crate::offline_metadata::offline_metadata_for_track(library, &track, &HashSet::new(), &HashSet::new()).unwrap();
+        let metadata = crate::offline_metadata::offline_metadata_for_track(library, &track, &HashSet::new(), &HashSet::new(), None).unwrap();
         assert_eq!(metadata.album.artist_name, display);
         assert_eq!(metadata.album.artist_ids, artist_ids);
         assert_eq!(metadata.track.artist, display);
@@ -472,7 +472,7 @@ mod tests {
         // Enrichment stays in its own catalog record; the current projection is
         // shared by online playback and downloadable metadata snapshots.
         assert!(library.get_track(&untagged.id).unwrap().unwrap().genres.is_empty());
-        let offline = crate::offline_metadata::offline_metadata_for_track(&library, untagged, &HashSet::new(), &HashSet::new()).unwrap();
+        let offline = crate::offline_metadata::offline_metadata_for_track(&library, untagged, &HashSet::new(), &HashSet::new(), None).unwrap();
         assert_eq!(offline.track.genres, ["Electronic"]);
     }
 
@@ -520,7 +520,7 @@ mod tests {
 
         assert_eq!(library.get_track(&track.id).unwrap().unwrap().genres, ["Rock", "Pop"]);
 
-        let offline = crate::offline_metadata::offline_metadata_for_track(&library, track, &HashSet::new(), &HashSet::new()).unwrap();
+        let offline = crate::offline_metadata::offline_metadata_for_track(&library, track, &HashSet::new(), &HashSet::new(), None).unwrap();
         assert_eq!(offline.track.genres, ["Rock", "Pop"]);
         assert_eq!(offline.track.listening_genres, views[0].listening_genres);
         let restored: crate::offline_metadata::OfflineTrackMetadata = serde_json::from_value(serde_json::to_value(&offline).unwrap()).unwrap();
@@ -671,7 +671,7 @@ mod tests {
             .iter()
             .any(|credit| { credit.artist_id == joint.id && credit.role == "album_artist" && credit.source == "verified_album_metadata" }));
         let track = library.list_tracks(None, 10, 0).unwrap().0.remove(0);
-        let metadata = crate::offline_metadata::offline_metadata_for_track(&library, &track, &HashSet::new(), &HashSet::new()).unwrap();
+        let metadata = crate::offline_metadata::offline_metadata_for_track(&library, &track, &HashSet::new(), &HashSet::new(), None).unwrap();
         let contributor = metadata.artists.iter().find(|artist| artist.id == joint.id).unwrap();
         assert_eq!(contributor.summary, joint.summary);
         assert_eq!(contributor.logo_ref, joint.logo_ref);
@@ -761,7 +761,7 @@ mod tests {
         assert_eq!(appearance.track_titles, ["Paper Moon"]);
         assert_eq!(appearance.roles, ["featured_artist"]);
         let track = library.get_track(&appearance.track_ids[0]).unwrap().unwrap();
-        let offline = crate::offline_metadata::offline_metadata_for_track(&library, &track, &HashSet::new(), &HashSet::new()).unwrap();
+        let offline = crate::offline_metadata::offline_metadata_for_track(&library, &track, &HashSet::new(), &HashSet::new(), None).unwrap();
         assert!(!offline.artists.iter().any(|artist| artist.id == composer));
         assert!(offline
             .track
@@ -820,9 +820,10 @@ mod tests {
             &library.get_track(&appearance.track_ids[0]).unwrap().unwrap(),
             &HashSet::new(),
             &HashSet::new(),
+            None,
         )
         .unwrap();
-        assert_eq!(metadata.schema_version, 6);
+        assert_eq!(metadata.schema_version, 7);
         assert_eq!(
             metadata.artists.iter().map(|artist| artist.id.clone()).collect::<HashSet<_>>(),
             HashSet::from([artist_identity_id("Mira Vale"), artist_identity_id("Theo Ellis"),])

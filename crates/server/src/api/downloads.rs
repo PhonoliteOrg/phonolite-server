@@ -170,7 +170,7 @@ pub async fn create_download_batch(
                 continue;
             }
         };
-        let offline_metadata = match offline_metadata_for_track(&library, &track, &liked_set, &playlist_set) {
+        let offline_metadata = match offline_metadata_for_track(&library, &track, &liked_set, &playlist_set, crate::vibe::offline_model(&state)) {
             Ok(metadata) => metadata,
             Err(reason) => {
                 unavailable.push(DownloadBatchUnavailable {
@@ -237,7 +237,7 @@ pub async fn get_offline_track_metadata(
 
     let liked_set = liked_set(&state, &ctx.user.id)?;
     let playlist_set = playlist_set(&state, &ctx.user.id)?;
-    offline_metadata_for_track(&library, &track, &liked_set, &playlist_set)
+    offline_metadata_for_track(&library, &track, &liked_set, &playlist_set, crate::vibe::offline_model(&state))
         .map(Json)
         .map_err(view_error)
 }

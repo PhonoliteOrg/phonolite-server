@@ -304,7 +304,8 @@ fn prepare_track(state: &AppState, job: &DownloadJob, track_id: &str, interrupte
     let offline_metadata = if job.items.iter().any(|item| item.track_id == track_id && item.offline_metadata.is_none()) {
         let liked = crate::api::views::liked_set(state, &job.user_id).map_err(|(_, response)| response.0.error)?;
         let playlists = crate::api::views::playlist_set(state, &job.user_id).map_err(|(_, response)| response.0.error)?;
-        let metadata = crate::offline_metadata::offline_metadata_for_track(&library, &track, &liked, &playlists).map_err(|err| err.to_string())?;
+        let metadata = crate::offline_metadata::offline_metadata_for_track(&library, &track, &liked, &playlists, crate::vibe::offline_model(state))
+            .map_err(|err| err.to_string())?;
 
         Some(metadata)
     } else {

@@ -678,7 +678,7 @@ fn catalog_flags_liked_shuffle_and_offline_metadata_use_the_same_user_scope() {
             let queue = shuffle::build_shuffle_queue(&library, shuffle::ShuffleMode::Liked, None, None, &[], &[], &liked).unwrap();
             assert_eq!(queue.iter().map(|track| &track.id).collect::<Vec<_>>(), vec![liked_id]);
             for track in &tracks {
-                let metadata = offline_metadata::offline_metadata_for_track(&library, track, &liked, &playlists).unwrap();
+                let metadata = offline_metadata::offline_metadata_for_track(&library, track, &liked, &playlists, None).unwrap();
                 assert_eq!(metadata.track.liked, &track.id == liked_id);
                 assert_eq!(metadata.track.in_playlists, &track.id == playlist_id);
             }

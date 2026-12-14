@@ -127,6 +127,23 @@ impl Library {
         Ok(entries)
     }
 
+    /// The row stored for one track, if any. A row of an unknown length reads as absent.
+    ///
+    /// # Errors
+    ///
+    /// Fails when the catalogue cannot be read.
+    pub fn track_vectors(&self, track_id: &str) -> Result<Option<StoredTrackVectors>, LibraryError> {
+        let read = self.db.begin_read()?;
+        let table = match read.open_table(TRACK_VECTORS_TABLE) {
+            Ok(table) => table,
+            Err(TableError::TableDoesNotExist(_)) => return Ok(None),
+            Err(error) => return Err(error.into()),
+        };
+        let row = table.get(track_id)?;
+
+        Ok(row.and_then(|row| StoredTrackVectors::decode(row.value())))
+    }
+
     /// Stores rows in one transaction and returns how many were written. Rows for tracks no longer in the catalogue
     /// are skipped, so a scan that removed a track during indexing leaves no row behind.
     ///

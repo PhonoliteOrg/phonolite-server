@@ -17,6 +17,14 @@ pub(crate) struct ModelIdentity {
     pub(crate) label: &'static str,
 }
 
+/// The model offline metadata carries vectors from: the built-in one while VIBE is turned on, otherwise none.
+pub(crate) fn offline_model(state: &crate::state::AppState) -> Option<crate::offline_metadata::VibeModel> {
+    state.config.read().vibe_enabled.then_some(crate::offline_metadata::VibeModel {
+        id: MODEL.id,
+        name: MODEL.name,
+    })
+}
+
 /// The model built into this server.
 pub(crate) const MODEL: ModelIdentity = ModelIdentity {
     id: 1,

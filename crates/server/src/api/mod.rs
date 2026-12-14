@@ -14,6 +14,7 @@ pub mod shuffle_sessions;
 pub mod stats;
 mod track_files;
 pub mod user_data;
+mod vibe;
 pub mod views;
 
 #[cfg(test)]
@@ -67,6 +68,11 @@ pub fn api_router(state: AppState) -> Router {
         .route("/library/metadata/snapshots/:kind/:id", get(download_v2::metadata_snapshot))
         .route("/library/shuffle", get(library::shuffle_tracks))
         .route("/library/shuffle/sessions", post(shuffle_sessions::create_session))
+        .route("/library/vibe/status", get(vibe::status))
+        .route("/library/vibe/sessions", post(vibe::create_session))
+        .route("/library/vibe/sessions/:session_id", axum::routing::delete(vibe::delete_session))
+        .route("/library/vibe/sessions/:session_id/next", post(vibe::next))
+        .route("/library/vibe/sessions/:session_id/restart", post(vibe::restart))
         .route(
             "/library/shuffle/sessions/:session_id",
             get(shuffle_sessions::get_page).delete(shuffle_sessions::delete_session),

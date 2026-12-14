@@ -2032,6 +2032,7 @@ dependencies = [
  "tracing-subscriber",
  "unicode-normalization",
  "uuid",
+ "vibe_picker",
  "windows-sys 0.59.0",
  "zeroize",
 ]

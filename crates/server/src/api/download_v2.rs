@@ -33,6 +33,8 @@ pub struct ServerCapabilitiesResponse {
     pub adaptive_original_audio: bool,
     pub session_management: &'static str,
     pub catalogue_events: &'static str,
+    /// "1" while an administrator has VIBE shuffle turned on; apps offer the mode only then.
+    pub vibe_shuffle: &'static str,
 
     pub account_collections_sync: &'static str,
     pub atomic_playlist_tracks: &'static str,
@@ -78,7 +80,9 @@ pub struct MetadataSnapshotResponse {
     pub snapshot: serde_json::Value,
 }
 
-pub async fn get_capabilities() -> Json<ServerCapabilitiesResponse> {
+pub async fn get_capabilities(State(state): State<AppState>) -> Json<ServerCapabilitiesResponse> {
+    let vibe_shuffle = if state.config.read().vibe_enabled { "1" } else { "0" };
+
     Json(ServerCapabilitiesResponse {
         download_profiles: DownloadProfile::ALL,
         account_events_v2: "1",
@@ -90,6 +94,7 @@ pub async fn get_capabilities() -> Json<ServerCapabilitiesResponse> {
         adaptive_original_audio: true,
         session_management: "1",
         catalogue_events: "1",
+        vibe_shuffle,
 
         account_collections_sync: "1",
         atomic_playlist_tracks: "1",
@@ -149,6 +154,7 @@ pub async fn create_download_job(
     let preparation_user = ctx.user.id.clone();
     let preparation_scope = scope.clone();
     let preparation_flag = state.shutdown.flag();
+    let vibe = crate::vibe::offline_model(&state);
     let mut items = state
         .shutdown
         .spawn_cancellable_blocking("download_job_prepare", move || {
@@ -156,7 +162,7 @@ pub async fn create_download_job(
                 let liked = liked_set(&preparation_state, &preparation_user)?;
                 let playlists = playlist_set(&preparation_state, &preparation_user)?;
                 let track_ids = expand_scope(&preparation_state, &library, &preparation_user, &preparation_scope)?;
-                resolve_job_items(&library, &liked, &playlists, track_ids, &preparation_flag)
+                resolve_job_items(&library, &liked, &playlists, vibe, track_ids, &preparation_flag)
             })())
         })
         .await
@@ -361,8 +367,10 @@ pub async fn metadata_snapshot(
                 .ok_or_else(|| json_error(StatusCode::NOT_FOUND, "track not found"))?;
             let liked = liked_set(&state, &ctx.user.id)?;
             let playlists = playlist_set(&state, &ctx.user.id)?;
-            serde_json::to_value(offline_metadata_for_track(&library, &track, &liked, &playlists).map_err(view_error)?)
-                .map_err(|err| json_error(StatusCode::INTERNAL_SERVER_ERROR, err.to_string()))?
+            serde_json::to_value(
+                offline_metadata_for_track(&library, &track, &liked, &playlists, crate::vibe::offline_model(&state)).map_err(view_error)?,
+            )
+            .map_err(|err| json_error(StatusCode::INTERNAL_SERVER_ERROR, err.to_string()))?
         }
         "album" => serde_json::to_value(get_album_view(&library, &id).map_err(view_error)?)
             .map_err(|err| json_error(StatusCode::INTERNAL_SERVER_ERROR, err.to_string()))?,
@@ -462,6 +470,7 @@ fn resolve_job_items(
     library: &library::Library,
     liked_set: &HashSet<String>,
     playlist_set: &HashSet<String>,
+    vibe: Option<crate::offline_metadata::VibeModel>,
     track_ids: Vec<String>,
     cancellation: &std::sync::atomic::AtomicBool,
 ) -> Result<Vec<DownloadJobItem>, (StatusCode, Json<crate::state::ErrorResponse>)> {
@@ -499,7 +508,7 @@ fn resolve_job_items(
                 continue;
             }
         };
-        let offline_metadata = match offline_metadata_for_track(library, &track, liked_set, playlist_set) {
+        let offline_metadata = match offline_metadata_for_track(library, &track, liked_set, playlist_set, vibe) {
             Ok(metadata) => metadata,
             Err(err) => {
                 items.push(failed_item(position, track.id, err.to_string()));

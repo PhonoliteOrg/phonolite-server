@@ -454,7 +454,7 @@ fn view_builders_preserve_missing_album_and_library_failures() {
     track.album_id = "missing-album".into();
     let empty = HashSet::new();
 
-    let missing = crate::offline_metadata::offline_metadata_for_track(&fixture.library, &track, &empty, &empty);
+    let missing = crate::offline_metadata::offline_metadata_for_track(&fixture.library, &track, &empty, &empty, None);
     assert!(matches!(missing, Err(LibraryViewError::AlbumNotFound)));
 
     let library = fixture.library.clone().with_cancellable_reads();

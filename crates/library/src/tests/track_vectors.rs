@@ -40,8 +40,10 @@ fn rows_round_trip_beside_their_tracks() {
 
     let stored = library.track_vector_entries().unwrap();
     let find = |id: &str| stored.iter().find(|entry| entry.track_id == id).unwrap().stored.clone();
-    assert_eq!(find(&entries[0].track_id), Some(readable));
+    assert_eq!(find(&entries[0].track_id), Some(readable.clone()));
     assert_eq!(find(&entries[1].track_id), Some(unreadable));
+    assert_eq!(library.track_vectors(&entries[0].track_id).unwrap(), Some(readable));
+    assert_eq!(library.track_vectors("not-a-track").unwrap(), None);
 }
 
 #[test]

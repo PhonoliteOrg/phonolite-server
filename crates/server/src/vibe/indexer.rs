@@ -209,6 +209,11 @@ impl VibeIndexer {
         self.launch(state, launch);
     }
 
+    /// Advances whenever stored vectors change. Readers compare it to know when their copy is stale.
+    pub(crate) fn vectors_revision(&self) -> u64 {
+        self.inner.vectors_revision.load(Ordering::Acquire)
+    }
+
     fn vectors_changed(&self) {
         self.inner.vectors_revision.fetch_add(1, Ordering::Release);
     }

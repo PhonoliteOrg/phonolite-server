@@ -47,6 +47,7 @@ pub struct AppState {
     pub catalogue_cache: Arc<crate::catalogue_cache::CatalogueCache>,
     pub artwork_cache: Arc<crate::artwork_cache::ArtworkCache>,
     pub vibe: crate::vibe::VibeIndexer,
+    pub vibe_sessions: crate::vibe::VibeSessions,
 }
 
 #[derive(Clone)]

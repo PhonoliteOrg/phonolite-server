@@ -17,6 +17,7 @@ thiserror = "2"
 common = { path = "../common" }
 library = { path = "../library" }
 metadata = { path = "../metadata" }
+vibe_picker = { path = "../vibe_picker" }
 serde = { workspace = true }
 serde_json = { workspace = true }
 tokio = { workspace = true }

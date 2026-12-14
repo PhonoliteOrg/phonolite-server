@@ -307,6 +307,7 @@ async fn run(shutdown: shutdown::Shutdown) -> Result<(), Box<dyn std::error::Err
         )),
         artwork_cache: Arc::new(artwork_cache::ArtworkCache::new(&config.resources)),
         vibe: Default::default(),
+        vibe_sessions: Default::default(),
     };
     let result = async {
         let roots = resolve_music_roots(&state.config_path, &config.music_roots);

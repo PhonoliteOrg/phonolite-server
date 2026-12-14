@@ -45,6 +45,7 @@ pub async fn toggle(State(state): State<AppState>, headers: HeaderMap, Form(form
 
     if !enabled {
         state.vibe.stop();
+        state.vibe_sessions.clear();
     }
 
     status_response(&state).await

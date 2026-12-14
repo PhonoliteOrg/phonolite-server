@@ -47,6 +47,11 @@ impl Session {
         session
     }
 
+    /// The catalogue this session picks from.
+    pub fn catalogue(&self) -> &Arc<Catalogue> {
+        &self.catalogue
+    }
+
     /// Starts again from `track`, which the listener picked while the session was playing.
     ///
     /// The taste starts over from that song, as a new session's would. Songs already played stay out of later picks,

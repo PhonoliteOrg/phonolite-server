@@ -61,6 +61,11 @@ waiting and is computed again. Scans and reindexing never clear the table. Each
 pass first removes rows for tracks no longer in the catalogue; with an empty
 catalogue, which can mean an unavailable music folder, it removes nothing.
 
+## Using the vectors
+
+Apps use the vectors through VIBE sessions and through offline metadata; see
+[VIBE sessions](vibe-sessions.md).
+
 ## Rebuilding the model blob
 
 The weights blob, its provenance and licence are described in
