@@ -56,6 +56,23 @@ async fn audio_worker_protocol_roundtrips_a_real_range_without_a_process() {
     assert_eq!(eos, 1);
 }
 
+#[tokio::test]
+async fn embedding_worker_returns_both_vectors_without_a_process() {
+    let source = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/tone.flac");
+    let capacity = std::sync::Arc::new(tokio::sync::Semaphore::new(1));
+    let permit = capacity.clone().acquire_owned().await.unwrap();
+
+    let embedding = embed(&Shutdown::new(), &source, permit).await.unwrap();
+
+    assert_eq!(capacity.available_permits(), 1);
+    // A track this short has one excerpt, so its body is its opening.
+    assert_eq!(embedding.opening, embedding.body);
+    for facet in embedding.opening.chunks_exact(8) {
+        let length = facet.iter().map(|value| value * value).sum::<f32>().sqrt();
+        assert!((length - 1.0).abs() < 1e-4, "facet length {length}");
+    }
+}
+
 #[test]
 fn malformed_or_oversized_frames_are_rejected_before_allocation() {
     assert!(frame_length(&[9, META, 0, 0, 0, 0]).is_err());

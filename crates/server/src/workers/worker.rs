@@ -61,12 +61,19 @@ enum Job {
         start_ms: u32,
         end_ms: u32,
     },
+    Embed {
+        source: PathBuf,
+    },
 }
 
 impl Job {
     fn source(&self) -> &Path {
         match self {
-            Self::Tags { source } | Self::Cover { source } | Self::Thumbnail { source, .. } | Self::Transcode { source, .. } => source,
+            Self::Tags { source }
+            | Self::Cover { source }
+            | Self::Embed { source }
+            | Self::Thumbnail { source, .. }
+            | Self::Transcode { source, .. } => source,
         }
     }
 
@@ -82,6 +89,7 @@ impl Job {
             Self::Cover { .. } => "embedded cover",
             Self::Thumbnail { .. } => "thumbnail decoder",
             Self::Transcode { .. } => "range transcoder",
+            Self::Embed { .. } => "VIBE embedder",
         }
     }
 }
@@ -91,6 +99,7 @@ enum Metadata {
     Tags(metadata::TagInfo),
     Cover { present: bool, mime: Option<String> },
     Thumbnail,
+    Embedding { opening: Vec<f32>, body: Vec<f32> },
 }
 
 enum Output {
@@ -98,6 +107,7 @@ enum Output {
     Cover(Option<metadata::CoverArt>),
     Thumbnail(Vec<u8>),
     Transcode,
+    Embedding(Box<crate::vibe::TrackEmbedding>),
 }
 
 /// Returns before configuration, logging, databases or listeners are opened.
@@ -205,6 +215,16 @@ fn perform(request: Request, output: &mut impl Write) -> Result<(), String> {
                 start_ms,
                 end_ms,
                 &mut sink,
+            )
+        }
+        Job::Embed { source } => {
+            let embedding = crate::vibe::embed_file(&source)?;
+            send_metadata(
+                output,
+                &Metadata::Embedding {
+                    opening: embedding.opening.to_vec(),
+                    body: embedding.body.to_vec(),
+                },
             )
         }
     }?;
@@ -409,6 +429,9 @@ impl Collector {
             Some(Metadata::Tags(tags)) => Ok(Output::Tags(tags)),
             Some(Metadata::Cover { present, mime }) => Ok(Output::Cover(present.then_some(metadata::CoverArt { data: self.bytes, mime }))),
             Some(Metadata::Thumbnail) => Ok(Output::Thumbnail(self.bytes)),
+            Some(Metadata::Embedding { opening, body }) => crate::vibe::TrackEmbedding::from_vectors(&opening, &body)
+                .map(|embedding| Output::Embedding(Box::new(embedding)))
+                .ok_or_else(|| "source worker returned an invalid embedding".into()),
             None => Err("source worker returned no result".into()),
         }
     }
@@ -722,6 +745,21 @@ pub(crate) async fn transcode(
     {
         Output::Transcode => Ok(()),
         _ => Err("unexpected transcode worker result".into()),
+    }
+}
+
+/// The VIBE embedding of one source file, computed in a background worker process.
+#[cfg_attr(not(test), expect(dead_code, reason = "the embedding indexer calls this once it exists"))]
+pub(crate) async fn embed(
+    shutdown: &Shutdown,
+    source: &Path,
+    permit: tokio::sync::OwnedSemaphorePermit,
+) -> Result<crate::vibe::TrackEmbedding, String> {
+    let mut collector = Collector::plain();
+    collector._permit = Some(permit);
+    match execute(shutdown, Job::Embed { source: absolute(source)? }, collector).await? {
+        Output::Embedding(embedding) => Ok(*embedding),
+        _ => Err("unexpected embedding worker result".into()),
     }
 }
 

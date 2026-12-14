@@ -1,0 +1,95 @@
+//! A track's two VIBE vectors, computed from its audio file with the model built into the server.
+
+use std::path::Path;
+
+use super::excerpts::Excerpts;
+use super::network::{Network, DIMENSIONS};
+use super::spectrogram::MelSpectrogram;
+use super::weights::Weights;
+
+/// How a track sounds: nine facets of eight numbers, for its opening and for its body.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct TrackEmbedding {
+    /// The first 12 seconds, which is what a listener heard before an early skip. Each facet has length 1.
+    pub(crate) opening: [f32; DIMENSIONS],
+    /// The average of four 12-second excerpts spread from 30 seconds to the end. As an average of unit-length
+    /// facets, each facet has length 1 or less.
+    pub(crate) body: [f32; DIMENSIONS],
+}
+
+impl TrackEmbedding {
+    /// Rebuilds an embedding from its two vectors, as they cross the worker boundary. `None` unless both vectors have
+    /// 72 finite numbers.
+    pub(crate) fn from_vectors(opening: &[f32], body: &[f32]) -> Option<Self> {
+        let finite = |vector: &[f32]| vector.iter().all(|value| value.is_finite());
+        if !finite(opening) || !finite(body) {
+            return None;
+        }
+
+        Some(Self {
+            opening: opening.try_into().ok()?,
+            body: body.try_into().ok()?,
+        })
+    }
+}
+
+/// The VIBE embedding of one audio file.
+///
+/// Decodes the file once and runs the network on each distinct excerpt. This is sustained CPU work of a fraction of a
+/// second per track, so the server runs it in a background worker process.
+///
+/// # Errors
+///
+/// Returns a description when the file cannot be decoded.
+pub(crate) fn embed_file(source: &Path) -> Result<TrackEmbedding, String> {
+    let model = Model::builtin()?;
+    let excerpts = Excerpts::read(source)?;
+    let vectors = excerpts
+        .distinct_starts()
+        .map(|start| (start, model.embed(excerpts.samples(start))))
+        .collect::<Vec<_>>();
+    let vector = |start: usize| {
+        vectors
+            .iter()
+            .find(|(distinct, _)| *distinct == start)
+            .expect("every start was embedded")
+            .1
+    };
+
+    let [opening, body @ ..] = excerpts.starts;
+    let mut average = [0.0; DIMENSIONS];
+    for start in body {
+        average.iter_mut().zip(vector(start)).for_each(|(sum, value)| *sum += value);
+    }
+
+    average.iter_mut().for_each(|sum| *sum /= body.len() as f32);
+
+    Ok(TrackEmbedding {
+        opening: vector(opening),
+        body: average,
+    })
+}
+
+/// The spectrogram and network of VIBE v1, loaded from the weights built into the server.
+pub(super) struct Model {
+    spectrogram: MelSpectrogram,
+    network: Network,
+}
+
+impl Model {
+    pub(super) fn builtin() -> Result<Self, String> {
+        let mut weights = Weights::builtin()?;
+        let model = Self {
+            spectrogram: MelSpectrogram::load(&mut weights)?,
+            network: Network::load(&mut weights)?,
+        };
+        weights.finish()?;
+
+        Ok(model)
+    }
+
+    /// The 72 numbers for one excerpt of `EXCERPT_SAMPLES` samples at 22.05 kHz.
+    pub(super) fn embed(&self, samples: &[f32]) -> [f32; DIMENSIONS] {
+        self.network.embed(&self.spectrogram.levels(samples))
+    }
+}

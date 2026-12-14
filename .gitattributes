@@ -1,3 +1,6 @@
 * text eol=lf
 *.png binary
 *.ico binary
+
+# Generated model weights; see crates/server/resources/vibe/README.md
+crates/server/resources/vibe/*.bin binary

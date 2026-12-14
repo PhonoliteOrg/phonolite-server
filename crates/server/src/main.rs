@@ -49,6 +49,7 @@ mod streaming;
 mod tls;
 mod transcode;
 mod user_data;
+mod vibe;
 mod watch;
 mod workers;
 
