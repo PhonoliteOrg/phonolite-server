@@ -1,6 +1,6 @@
 //! Pure validation of the main settings form; persistence belongs to the handler.
 
-use crate::config::{parse_admin_bind_addr, validate_ports, ServerConfig};
+use crate::config::{parse_admin_bind_addr, validate_ports, validate_vibe_index_workers, ServerConfig};
 use crate::state::SettingsForm;
 
 pub(super) fn validate_settings(form: &SettingsForm, current: &ServerConfig) -> Result<ServerConfig, String> {
@@ -61,6 +61,11 @@ pub(super) fn validate_settings(form: &SettingsForm, current: &ServerConfig) -> 
         _ => return Err("external_metadata_scan_limit must be a number".to_string()),
     };
 
+    let vibe_index_workers = match form.vibe_index_workers.trim().parse::<usize>() {
+        Ok(value) if validate_vibe_index_workers(value).is_ok() => value,
+        _ => return Err("vibe_index_workers must be between 1 and 8".to_string()),
+    };
+
     let mut config = current.clone();
     config.index_path = index_path.to_string();
     config.metadata_path = metadata_path.to_string();
@@ -78,6 +83,7 @@ pub(super) fn validate_settings(form: &SettingsForm, current: &ServerConfig) -> 
     config.external_metadata_timeout_secs = external_timeout_secs;
     config.external_metadata_scan_limit = external_scan_limit;
     config.external_metadata_on_tag_error = form.external_metadata_on_tag_error.is_some();
+    config.vibe_index_workers = vibe_index_workers;
     let sources_enabled = config.external_metadata_sources.iter().any(|source| source.enabled);
     config.external_metadata_enabled = sources_enabled;
     config.external_metadata_enrich_on_scan = sources_enabled;
@@ -110,6 +116,7 @@ mod validation_tests {
             external_metadata_scan_limit: "0".into(),
             external_metadata_on_tag_error: None,
             log_debug_enabled: None,
+            vibe_index_workers: "3".into(),
         }
     }
 
@@ -159,6 +166,27 @@ mod validation_tests {
         form.external_metadata_enrich_on_scan = Some("on".into());
         let config = validate_settings(&form, &current).unwrap();
         assert!(!config.external_metadata_enabled && !config.external_metadata_enrich_on_scan);
+    }
+
+    #[test]
+    fn vibe_workers_are_bounded_and_the_switch_is_not_a_form_field() {
+        let current = ServerConfig {
+            vibe_enabled: true,
+            vibe_indexing: true,
+            ..ServerConfig::default()
+        };
+        let config = validate_settings(&form(), &current).unwrap();
+        assert_eq!(config.vibe_index_workers, 3);
+        assert!(config.vibe_enabled && config.vibe_indexing);
+
+        let mut form = form();
+        for value in ["0", "9", "two"] {
+            form.vibe_index_workers = value.into();
+            assert_eq!(
+                validate_settings(&form, &current).unwrap_err(),
+                "vibe_index_workers must be between 1 and 8"
+            );
+        }
     }
 
     #[test]

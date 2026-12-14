@@ -749,7 +749,6 @@ pub(crate) async fn transcode(
 }
 
 /// The VIBE embedding of one source file, computed in a background worker process.
-#[cfg_attr(not(test), expect(dead_code, reason = "the embedding indexer calls this once it exists"))]
 pub(crate) async fn embed(
     shutdown: &Shutdown,
     source: &Path,

@@ -164,6 +164,7 @@ impl Fixture {
             resources: Arc::new(crate::resources::Resources::new(&limits)),
             catalogue_cache: Arc::new(Default::default()),
             artwork_cache: Arc::new(crate::artwork_cache::ArtworkCache::new(&limits)),
+            vibe: Default::default(),
         };
 
         Self { state, root, reference }

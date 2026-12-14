@@ -635,6 +635,14 @@ fn admin_settings_page(state: &AppState, message: Option<String>) -> Response {
                 },
             ),
             ("external_scan_limit", config.external_metadata_scan_limit.to_string()),
+            ("vibe_checked", if config.vibe_enabled { "checked".to_string() } else { String::new() }),
+            ("vibe_model_label", escape_html(crate::vibe::MODEL.label)),
+            ("vibe_model_name", escape_html(crate::vibe::MODEL.name)),
+            (
+                "vibe_controls_hidden",
+                if config.vibe_enabled { String::new() } else { "hidden".to_string() },
+            ),
+            ("vibe_index_workers", config.vibe_index_workers.to_string()),
             ("modals", modals),
         ],
     );

@@ -171,6 +171,27 @@
       </div>
     </div>
   </div>
+  <section class="card" aria-labelledby="vibe-title" id="vibe-settings">
+    <h2 id="vibe-title">VIBE shuffle</h2>
+    <p class="muted">VIBE shuffle picks songs by how they sound and learns from what listeners skip. Each track's sound is indexed first, in the background.</p>
+    <label class="row">
+      <input name="vibe_enabled" type="checkbox" id="vibe-toggle" data-ignore-dirty="true" {{vibe_checked}} />
+      Enable VIBE shuffle (live)
+    </label>
+    <p class="hint">Model: {{vibe_model_label}} (<code>{{vibe_model_name}}</code>), built into this server.</p>
+    <p class="hint" id="vibe-summary" role="status" aria-live="polite"></p>
+    <div class="row" id="vibe-index-controls" {{vibe_controls_hidden}}>
+      <button class="button" type="button" id="vibe-index">Index VIBE embeddings</button>
+      <button class="button ghost" type="button" id="vibe-stop" hidden>Stop indexing</button>
+    </div>
+    <p class="inline-error" id="vibe-error" role="alert"></p>
+    <label for="settings-vibe-index-workers">Indexing processes while nobody is listening</label>
+    <input class="obsidian-input" id="settings-vibe-index-workers" name="vibe_index_workers" type="number" min="1" max="8" value="{{vibe_index_workers}}" required />
+    <p class="hint">
+      Indexing uses one process while anyone is listening or a library scan runs. Once started, new and changed tracks
+      are indexed after each scan. Stopping keeps the tracks already indexed.
+    </p>
+  </section>
 <section class="card" aria-labelledby="metadata-backup-title">
   <h2 id="metadata-backup-title">Metadata backup</h2>
   <p class="muted">Download descriptions, genres, credits and downloaded artist artwork in portable .phonolite files. Large backups split automatically at the per-file limit.</p>

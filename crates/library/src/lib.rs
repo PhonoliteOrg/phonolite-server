@@ -17,6 +17,7 @@ mod queries;
 pub mod search;
 mod source_identity;
 mod storage;
+mod track_vectors;
 mod write_admission;
 
 pub use browse_projection::ArtistBrowseSummary;
@@ -25,6 +26,7 @@ pub use credits::resolve_display_credit;
 pub use metadata_retry::MetadataAttempt;
 pub use metadata_retry::{flush_cancelled_metadata_attempts, recover_interrupted_metadata_attempts};
 pub use source_identity::{AlbumSourceIdentity, ALBUM_SOURCE_IDENTITY_SCHEMA_VERSION};
+pub use track_vectors::{file_stamp, StoredTrackVectors, TrackVectorEntry, TrackVectorRecord, TRACK_VECTOR_LENGTH};
 pub use write_admission::{begin_write, begin_write_cancellable, AdmittedWriteTransaction};
 
 use std::path::{Path, PathBuf};

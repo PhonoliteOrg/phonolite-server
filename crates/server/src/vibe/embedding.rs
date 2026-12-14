@@ -2,10 +2,27 @@
 
 use std::path::Path;
 
+use library::{StoredTrackVectors, TrackVectorRecord};
+
 use super::excerpts::Excerpts;
 use super::network::{Network, DIMENSIONS};
 use super::spectrogram::MelSpectrogram;
 use super::weights::Weights;
+
+/// Which model produced a stored row, and the names the console shows for it.
+pub(crate) struct ModelIdentity {
+    /// The number stored in each row. A new model takes the next number, so rows an older model wrote read as stale.
+    pub(crate) id: u8,
+    pub(crate) name: &'static str,
+    pub(crate) label: &'static str,
+}
+
+/// The model built into this server.
+pub(crate) const MODEL: ModelIdentity = ModelIdentity {
+    id: 1,
+    name: "vibe-small-v1",
+    label: "VIBE v1",
+};
 
 /// How a track sounds: nine facets of eight numbers, for its opening and for its body.
 #[derive(Clone, Debug, PartialEq)]
@@ -31,6 +48,23 @@ impl TrackEmbedding {
             body: body.try_into().ok()?,
         })
     }
+
+    /// The row to store for this embedding of a file with `file_stamp`. Every number lies within ±1, so each is kept
+    /// as a signed byte of 127 times its value, an error far below the model's own variation between training runs.
+    pub(crate) fn stored(&self, file_stamp: u32) -> StoredTrackVectors {
+        StoredTrackVectors {
+            model: MODEL.id,
+            file_stamp,
+            record: TrackVectorRecord::Vectors {
+                opening: quantized(&self.opening),
+                body: quantized(&self.body),
+            },
+        }
+    }
+}
+
+fn quantized(vector: &[f32; DIMENSIONS]) -> [i8; DIMENSIONS] {
+    std::array::from_fn(|index| (vector[index] * 127.0).round().clamp(-127.0, 127.0) as i8)
 }
 
 /// The VIBE embedding of one audio file.

@@ -10,6 +10,7 @@ mod performance;
 pub(crate) mod presentation;
 pub mod settings;
 pub mod users;
+mod vibe;
 mod web_assets;
 
 use crate::state::LibraryStatus;
@@ -65,6 +66,10 @@ pub fn admin_router(state: AppState, address: std::net::SocketAddr) -> Router {
         .route("/settings/music-roots/:root_id/update", post(settings::admin_update_music_root))
         .route("/settings/music-roots/:root_id/delete", post(settings::admin_delete_music_root))
         .route("/settings/logging/debug", post(settings::admin_toggle_debug_logs))
+        .route("/settings/vibe/status", get(vibe::status))
+        .route("/settings/vibe/toggle", post(vibe::toggle))
+        .route("/settings/vibe/index", post(vibe::index))
+        .route("/settings/vibe/stop", post(vibe::stop))
         .route("/settings/reindex", post(library::admin_reindex))
         .route("/settings/scan", post(library::admin_scan))
         .route("/settings/backup/export", post(backup::export))

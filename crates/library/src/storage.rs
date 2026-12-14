@@ -34,6 +34,8 @@ pub(super) const SEEK_TABLE: TableDefinition<&str, &[u8]> = TableDefinition::new
 pub(super) const EXTERNAL_ATTEMPTS_TABLE: TableDefinition<&str, &[u8]> = TableDefinition::new("external_attempts");
 pub(super) const TAG_ERRORS_TABLE: TableDefinition<&str, &[u8]> = TableDefinition::new("tag_errors");
 pub(super) const TAG_ERROR_FILES_TABLE: TableDefinition<&str, &[u8]> = TableDefinition::new("tag_error_files");
+// Derived from the audio, not the tags. Scans never clear it; see track_vectors.rs for the row layout.
+pub(super) const TRACK_VECTORS_TABLE: TableDefinition<&str, &[u8]> = TableDefinition::new("track_vectors_v1");
 
 pub(super) const META_VERSION_KEY: &str = "version";
 pub(super) const META_STATS_KEY: &str = "stats";

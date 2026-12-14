@@ -46,6 +46,7 @@ pub struct AppState {
     pub resources: Arc<crate::resources::Resources>,
     pub catalogue_cache: Arc<crate::catalogue_cache::CatalogueCache>,
     pub artwork_cache: Arc<crate::artwork_cache::ArtworkCache>,
+    pub vibe: crate::vibe::VibeIndexer,
 }
 
 #[derive(Clone)]
@@ -224,6 +225,7 @@ pub struct SettingsForm {
     pub external_metadata_scan_limit: String,
     pub external_metadata_on_tag_error: Option<String>,
     pub log_debug_enabled: Option<String>,
+    pub vibe_index_workers: String,
 }
 
 #[derive(Deserialize)]

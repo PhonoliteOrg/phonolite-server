@@ -6,5 +6,5 @@
 mod load;
 mod worker;
 
-pub(crate) use load::note_playback;
-pub(crate) use worker::{dispatch_if_worker, read_cover, read_tags_blocking, thumbnail, transcode};
+pub(crate) use load::{embedding_limit, note_playback};
+pub(crate) use worker::{dispatch_if_worker, embed, read_cover, read_tags_blocking, thumbnail, transcode};

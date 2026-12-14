@@ -122,7 +122,17 @@ pub struct ServerConfig {
     pub download_file_max_mib: u64,
     /// Startup-only memory and workload budgets; restart after changing them.
     pub resources: crate::resources::ResourceLimits,
+    /// Whether apps may use VIBE shuffle. Off by default.
+    pub vibe_enabled: bool,
+    /// Set by the console's index button and cleared by its stop button or by turning VIBE off. While set, each
+    /// finished scan and each startup indexes tracks that have no current VIBE vectors.
+    pub vibe_indexing: bool,
+    /// VIBE indexing processes while nobody is listening and no scan runs; otherwise indexing uses one.
+    pub vibe_index_workers: usize,
 }
+
+/// The most VIBE indexing processes an administrator can allow.
+pub const MAX_VIBE_INDEX_WORKERS: usize = 8;
 
 fn default_admin_port() -> u16 {
     3002
@@ -169,6 +179,9 @@ impl Default for ServerConfig {
             download_cache_max_mib: 1024,
             download_file_max_mib: 256,
             resources: crate::resources::ResourceLimits::default(),
+            vibe_enabled: false,
+            vibe_indexing: false,
+            vibe_index_workers: 2,
         }
     }
 }
@@ -187,6 +200,16 @@ pub enum ConfigError {
     InvalidBackupLimits(&'static str),
     #[error("{0}")]
     InvalidResources(&'static str),
+    #[error("{0}")]
+    InvalidVibe(&'static str),
+}
+
+pub fn validate_vibe_index_workers(workers: usize) -> Result<(), &'static str> {
+    if (1..=MAX_VIBE_INDEX_WORKERS).contains(&workers) {
+        Ok(())
+    } else {
+        Err("vibe_index_workers must be between 1 and 8")
+    }
 }
 
 pub fn validate_backup_limits(config: &ServerConfig) -> Result<(), &'static str> {
@@ -311,6 +334,9 @@ pub fn load_or_create_config(path: &Path) -> Result<(ServerConfig, bool), Config
             config.stream_cache_dir = "stream_cache".to_string();
         }
 
+        // A hand-edited value outside the range would otherwise make every later save fail.
+        config.vibe_index_workers = config.vibe_index_workers.clamp(1, MAX_VIBE_INDEX_WORKERS);
+
         if prev_version < 7 {
             config.log_debug_enabled = false;
         }
@@ -372,6 +398,7 @@ pub fn save_config(path: &Path, config: &ServerConfig) -> Result<(), ConfigError
     validate_download_limits(config).map_err(ConfigError::InvalidResources)?;
     validate_ports(config.port, config.admin_port, config.quic_port).map_err(ConfigError::InvalidPorts)?;
     parse_admin_bind_addr(&config.admin_bind_addr).map_err(ConfigError::InvalidAdminBind)?;
+    validate_vibe_index_workers(config.vibe_index_workers).map_err(ConfigError::InvalidVibe)?;
     if let Some(parent) = path.parent() {
         if !parent.as_os_str().is_empty() {
             fs::create_dir_all(parent)?;

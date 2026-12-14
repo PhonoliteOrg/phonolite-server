@@ -1,10 +1,16 @@
 use std::path::PathBuf;
+use std::sync::atomic::Ordering;
+
+use library::{file_stamp, Library, LibraryRoot, StoredTrackVectors, TrackVectorEntry, TrackVectorRecord, TRACK_VECTOR_LENGTH};
+use tokio_util::sync::CancellationToken;
 
 use super::embedding::Model;
 use super::excerpts::excerpt_starts;
 use super::network::PER_FACET;
+use super::pass::{needs_work, run, summarize, PassContext, PassKind, PassProgress, VectorSummary};
 use super::resample::{design_filter, resample};
-use super::{embed_file, TrackEmbedding};
+use super::{embed_file, TrackEmbedding, MODEL};
+use crate::shutdown::Shutdown;
 
 /// scipy's 41-tap filter for halving the sample rate, as the VIBE demo's embed.js lists it, in single precision: the
 /// centre tap, then the odd taps either side of it. The even taps are zero.
@@ -174,4 +180,170 @@ fn embedding_matches_the_published_model() {
     assert_unit_facets(&opening);
     assert_close("opening", &opening, &REFERENCE_OPENING);
     assert_close("body", &body, &REFERENCE_BODY);
+}
+
+/// A removable folder for one test.
+struct TemporaryFolder(PathBuf);
+
+impl TemporaryFolder {
+    fn new(label: &str) -> Self {
+        let path = std::env::temp_dir().join(format!("phonolite-vibe-{label}-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&path).unwrap();
+
+        Self(path)
+    }
+}
+
+impl Drop for TemporaryFolder {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+fn entry(file_size: u64, stored: Option<StoredTrackVectors>) -> TrackVectorEntry {
+    TrackVectorEntry {
+        track_id: "track".into(),
+        file_relpath: "Artist/Album/Track.flac".into(),
+        file_size,
+        stored,
+    }
+}
+
+fn row(model: u8, file_stamp: u32, record: TrackVectorRecord) -> Option<StoredTrackVectors> {
+    Some(StoredTrackVectors { model, file_stamp, record })
+}
+
+fn vectors() -> TrackVectorRecord {
+    TrackVectorRecord::Vectors {
+        opening: [0; TRACK_VECTOR_LENGTH],
+        body: [0; TRACK_VECTOR_LENGTH],
+    }
+}
+
+#[test]
+fn stored_vectors_round_to_signed_bytes() {
+    let mut opening = [0.0; 72];
+    opening[..4].copy_from_slice(&[1.0, -1.0, 0.5, 1.5]);
+    let embedding = TrackEmbedding { opening, body: [-0.004; 72] };
+
+    let stored = embedding.stored(7);
+
+    assert_eq!((stored.model, stored.file_stamp), (MODEL.id, 7));
+    let TrackVectorRecord::Vectors { opening, body } = stored.record else {
+        panic!("expected vectors");
+    };
+    assert_eq!(opening[..4], [127, -127, 64, 127]);
+    assert_eq!(body, [-1; 72]);
+}
+
+#[test]
+fn passes_embed_tracks_without_vectors_for_their_current_file() {
+    let size = 5_000;
+    let stamp = file_stamp(size);
+
+    for kind in [PassKind::Automatic, PassKind::Manual] {
+        assert!(needs_work(&entry(size, None), kind), "no row");
+        assert!(needs_work(&entry(size, row(MODEL.id + 1, stamp, vectors())), kind), "another model");
+        assert!(needs_work(&entry(size, row(MODEL.id, stamp + 1, vectors())), kind), "an older file");
+        assert!(!needs_work(&entry(size, row(MODEL.id, stamp, vectors())), kind), "current vectors");
+    }
+
+    let unreadable = entry(size, row(MODEL.id, stamp, TrackVectorRecord::Unreadable));
+    assert!(!needs_work(&unreadable, PassKind::Automatic), "automatic passes leave unreadable files");
+    assert!(needs_work(&unreadable, PassKind::Manual), "the index button retries them");
+}
+
+#[test]
+fn counts_include_only_rows_for_the_current_file_and_model() {
+    let entries = [
+        entry(10, row(MODEL.id, file_stamp(10), vectors())),
+        entry(10, row(MODEL.id, file_stamp(10), TrackVectorRecord::Unreadable)),
+        entry(10, row(MODEL.id, file_stamp(11), vectors())),
+        entry(10, row(MODEL.id + 1, file_stamp(10), vectors())),
+        entry(10, None),
+    ];
+
+    assert_eq!(
+        summarize(&entries),
+        VectorSummary {
+            tracks: 5,
+            indexed: 1,
+            unreadable: 1,
+            waiting: 3,
+        }
+    );
+}
+
+#[tokio::test]
+async fn a_pass_indexes_readable_tracks_and_records_unreadable_ones() {
+    let folder = TemporaryFolder::new("pass");
+    let album = folder.0.join("music/Artist/Album");
+    std::fs::create_dir_all(&album).unwrap();
+    std::fs::copy(
+        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/tone.flac"),
+        album.join("01 Tone.flac"),
+    )
+    .unwrap();
+    std::fs::write(album.join("02 Broken.mp3"), b"not really audio").unwrap();
+    let (library, _) = Library::load_or_scan(
+        vec![LibraryRoot::new(String::new(), folder.0.join("music"))],
+        folder.0.join("library.redb"),
+    )
+    .unwrap();
+    let context = PassContext {
+        library: library.clone(),
+        shutdown: Shutdown::new(),
+        launch_limit: || 2,
+    };
+    let pass = |kind| {
+        let context = &context;
+        async move {
+            let progress = PassProgress::default();
+            run(context, kind, &CancellationToken::new(), &progress, || {}).await.unwrap();
+            [&progress.total, &progress.indexed, &progress.unreadable].map(|count| count.load(Ordering::Relaxed))
+        }
+    };
+
+    assert_eq!(pass(PassKind::Automatic).await, [2, 1, 1]);
+    let counts = summarize(&library.track_vector_entries().unwrap());
+    assert_eq!((counts.indexed, counts.unreadable, counts.waiting), (1, 1, 0));
+
+    // Later scans leave the unreadable file alone; the index button tries it again.
+    assert_eq!(pass(PassKind::Automatic).await, [0, 0, 0]);
+    assert_eq!(pass(PassKind::Manual).await, [1, 0, 1]);
+}
+
+#[tokio::test]
+async fn a_stopped_pass_launches_nothing() {
+    let folder = TemporaryFolder::new("stopped");
+    let album = folder.0.join("music/Artist/Album");
+    std::fs::create_dir_all(&album).unwrap();
+    std::fs::copy(
+        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/tone.flac"),
+        album.join("Tone.flac"),
+    )
+    .unwrap();
+    let (library, _) = Library::load_or_scan(
+        vec![LibraryRoot::new(String::new(), folder.0.join("music"))],
+        folder.0.join("library.redb"),
+    )
+    .unwrap();
+    let launches = std::sync::atomic::AtomicUsize::new(0);
+    let context = PassContext {
+        library: library.clone(),
+        shutdown: Shutdown::new(),
+        launch_limit: || {
+            launches.fetch_add(1, Ordering::Relaxed);
+            1
+        },
+    };
+    let cancel = CancellationToken::new();
+    cancel.cancel();
+    let progress = PassProgress::default();
+
+    run(&context, PassKind::Manual, &cancel, &progress, || {}).await.unwrap();
+
+    assert_eq!(progress.total.load(Ordering::Relaxed), 1);
+    assert_eq!(launches.load(Ordering::Relaxed), 0, "a stopped pass starts no worker");
+    assert_eq!(summarize(&library.track_vector_entries().unwrap()).waiting, 1);
 }

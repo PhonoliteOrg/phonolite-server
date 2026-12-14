@@ -49,6 +49,20 @@ fn tag_reader_limit_for(cores: usize, playing: bool) -> usize {
     (cores / 2).clamp(MIN_IDLE_TAG_READERS, MAX_IDLE_TAG_READERS)
 }
 
+/// The number of VIBE embedding processes indexing may run at once now: the administrator's `idle_limit`, or one
+/// while anyone is listening or a library scan is running.
+pub(crate) fn embedding_limit(idle_limit: usize, scanning: bool) -> usize {
+    embedding_limit_for(idle_limit, playback_recent() || scanning)
+}
+
+fn embedding_limit_for(idle_limit: usize, busy: bool) -> usize {
+    if busy {
+        1
+    } else {
+        idle_limit.max(1)
+    }
+}
+
 /// Lowers this worker process's CPU and disk priority, so the OS serves
 /// streaming and request handling first whenever both want the machine.
 /// Failure leaves normal priority; the work itself is unaffected.
@@ -108,6 +122,13 @@ mod tests {
     fn playback_caps_the_limit_regardless_of_cores() {
         assert_eq!(tag_reader_limit_for(1, true), PLAYING_TAG_READERS);
         assert_eq!(tag_reader_limit_for(64, true), PLAYING_TAG_READERS);
+    }
+
+    #[test]
+    fn embedding_drops_to_one_process_while_busy() {
+        assert_eq!(embedding_limit_for(4, false), 4);
+        assert_eq!(embedding_limit_for(4, true), 1);
+        assert_eq!(embedding_limit_for(0, false), 1);
     }
 
     #[test]

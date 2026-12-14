@@ -103,6 +103,7 @@ pub fn start_index(state: AppState, roots: Vec<LibraryRoot>, force_rescan: bool)
                     stats.artists, stats.albums, stats.tracks
                 ));
                 configure_watcher(&state, &library);
+                crate::vibe::scan_finished(&state);
                 if scanned && !force_rescan {
                     match prune_stale_metadata_assets(&state, &library).await {
                         Ok(pruned) if pruned.removed_files > 0 || pruned.removed_dirs > 0 => {
@@ -233,6 +234,7 @@ fn start_rescan_inner(
                 }
 
                 state.metadata_events.emit_catalogue(library_clone.browse_revision());
+                crate::vibe::scan_finished(&state);
                 info!(
                     "Library rescan complete: {} artists, {} albums, {} tracks",
                     stats.artists, stats.albums, stats.tracks
