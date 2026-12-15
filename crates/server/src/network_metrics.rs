@@ -1,5 +1,6 @@
 //! Client-facing transport counters shared by TCP/TLS and QUIC. These counters
-//! include protocol traffic, but exclude IP/TCP headers and outbound lookups.
+//! include protocol traffic, but exclude IP/TCP headers, outbound lookups and
+//! the admin console, whose listener is given separate counters.
 
 #[path = "playback_presence.rs"]
 mod playback_presence;

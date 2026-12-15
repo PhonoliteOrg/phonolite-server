@@ -348,7 +348,9 @@ async fn run(shutdown: shutdown::Shutdown) -> Result<(), Box<dyn std::error::Err
         let admin_cert = cert_path.clone();
         let admin_key = key_path.clone();
         let admin_shutdown = shutdown.clone();
-        let admin_network = state.process_metrics.network();
+        // The console's own requests are not client traffic: the Performance
+        // page would otherwise measure its polling. Its counters are not read.
+        let admin_network = network_metrics::NetworkMetrics::default();
         shutdown.spawn_graceful(async move {
             if let Err(error) = tls::serve(
                 admin_listener,

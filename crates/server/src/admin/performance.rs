@@ -108,8 +108,9 @@ fn format_cpu(percent: Option<f64>, logical_cpus: usize, status: CpuStatus) -> S
     }
 
     match (status, percent) {
+        // Timing jitter can put a fully loaded sample just over capacity.
         (CpuStatus::Available, Some(value)) if value.is_finite() && value >= 0.0 => {
-            format!("{:.1}%", value / logical_cpus as f64)
+            format!("{:.1}%", (value / logical_cpus as f64).min(100.0))
         }
         (CpuStatus::Measuring, _) => "Measuring…".into(),
         _ => "Unavailable".into(),
@@ -146,6 +147,7 @@ mod tests {
 
         assert_eq!(format_cpu(Some(100.2), 4, Available), "25.1%");
         assert_eq!(format_cpu(Some(400.0), 4, Available), "100.0%");
+        assert_eq!(format_cpu(Some(401.2), 4, Available), "100.0%");
         assert_eq!(format_cpu(Some(0.0), 4, Available), "0.0%");
         assert_eq!(format_cpu(None, 4, Measuring), "Measuring…");
         assert_eq!(format_cpu(None, 4, Unavailable), "Unavailable");

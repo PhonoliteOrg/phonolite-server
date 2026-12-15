@@ -1,6 +1,6 @@
 import test, { afterEach } from "node:test";
 import assert from "node:assert/strict";
-import { formatBytes, formatCpu, formatMemory, formatTrafficRate, formatUptime, performanceGraph, setupProcessPerformance } from "../static/js/process-performance.js";
+import { cpuCapacityPercent, formatBytes, formatCpu, formatMemory, formatTrafficRate, formatUptime, performanceGraph, setupProcessPerformance } from "../static/js/process-performance.js";
 import { configureNavigation } from "../static/js/shared.js";
 
 const MIB = 1024 * 1024;
@@ -23,6 +23,17 @@ test("graphs preserve elapsed time, break missing readings and pauses, and allow
   const multicore = performanceGraph([sample(1000, 325)], "cpu_percent", { minimum: 100 });
   assert.equal(multicore.ceiling, 400);
   assert.deepEqual(multicore.point, { x: 600, y: 33.75 });
+});
+
+test("CPU share is capped at total capacity so jitter cannot double the scale", () => {
+  assert.equal(cpuCapacityPercent(100.2, 4), 25.05);
+  assert.equal(cpuCapacityPercent(400, 4), 100);
+  assert.equal(cpuCapacityPercent(401.2, 4), 100);
+  assert.equal(cpuCapacityPercent(null, 4), null);
+  assert.equal(cpuCapacityPercent(50, 0), null);
+  const saturated = [sample(1000, 400.4), sample(3000, 401.2)]
+    .map((entry) => ({ ...entry, share: cpuCapacityPercent(entry.cpu_percent, 4) }));
+  assert.equal(performanceGraph(saturated, "share", { minimum: 100 }).ceiling, 100);
 });
 
 test("graphs are bounded by time and sample count and never plot invalid values as zero", () => {

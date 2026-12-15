@@ -30,7 +30,7 @@
     </section>
     <section class="process-chart process-memory" aria-labelledby="memory-heading">
       <div class="process-chart-heading"><h2 id="memory-heading">Resident memory</h2><p class="process-value" id="process-memory">{{memory_value}}</p></div>
-      <p class="hint">Physical memory currently held by this process, including shared pages.</p>
+      <p class="hint">Physical memory currently held by the server and all of its workers, including shared pages, which count once per process.</p>
       <div class="process-chart-scale"><span id="memory-scale">MiB</span></div>
       <svg id="memory-chart" class="process-graph" viewBox="0 0 600 180" preserveAspectRatio="none" role="img" aria-label="Resident memory history. Waiting for samples.">
         <title>Resident memory over the most recent five minutes</title>

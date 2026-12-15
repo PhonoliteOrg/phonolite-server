@@ -24,9 +24,11 @@ export function formatCpu(percent) {
   return usable(percent) ? `${percent.toLocaleString(undefined, { maximumFractionDigits: 1 })}%` : "Unavailable";
 }
 
+// Timing jitter can put a fully loaded sample just over capacity; capping it
+// keeps the value honest and the graph's scale at 100%.
 export function cpuCapacityPercent(percent, logicalCpus) {
   return usable(percent) && Number.isSafeInteger(logicalCpus) && logicalCpus > 0
-    ? percent / logicalCpus : null;
+    ? Math.min(100, percent / logicalCpus) : null;
 }
 
 export function formatBytes(bytes) {

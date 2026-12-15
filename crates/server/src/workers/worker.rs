@@ -476,7 +476,7 @@ trait WorkerProcess: Send {
 
 #[cfg(not(test))]
 struct ChildProcess {
-    child: crate::process_metrics::worker_cpu::TrackedChild,
+    child: crate::process_metrics::worker_usage::TrackedChild,
     input: Option<tokio::process::ChildStdin>,
     output: Option<tokio::process::ChildStdout>,
 }
@@ -535,7 +535,7 @@ async fn supervise(shutdown: Shutdown, abandoned: CancellationToken, request: Ve
     }
 
     let child = command.spawn().map_err(|error| format!("source worker launch failed: {error}"))?;
-    let mut child = crate::process_metrics::worker_cpu::TrackedChild::new(child);
+    let mut child = crate::process_metrics::worker_usage::TrackedChild::new(child);
     let input = child
         .stdin
         .take()
@@ -800,7 +800,7 @@ impl Drop for TagSlot {
 
 #[cfg(not(test))]
 struct SyncChild {
-    child: Option<crate::process_metrics::worker_cpu::TrackedChild>,
+    child: Option<crate::process_metrics::worker_usage::TrackedChild>,
     slot: Option<TagSlot>,
 }
 
@@ -808,7 +808,7 @@ struct SyncChild {
 impl SyncChild {
     fn new(child: std::process::Child, slot: Option<TagSlot>) -> Self {
         Self {
-            child: Some(crate::process_metrics::worker_cpu::TrackedChild::new(child)),
+            child: Some(crate::process_metrics::worker_usage::TrackedChild::new(child)),
             slot,
         }
     }
@@ -856,7 +856,7 @@ impl SyncChild {
 
 #[cfg(not(test))]
 impl std::ops::Deref for SyncChild {
-    type Target = crate::process_metrics::worker_cpu::TrackedChild;
+    type Target = crate::process_metrics::worker_usage::TrackedChild;
 
     fn deref(&self) -> &Self::Target {
         self.child.as_ref().expect("source child already transferred to reaper")

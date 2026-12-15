@@ -1,9 +1,9 @@
-//! Bounded, on-demand telemetry. CPU includes the main process and registered
-//! internal workers; memory is the main process only. No sampling task is created.
-//! CPU is expressed as 100% per logical core.
+//! Bounded, on-demand telemetry. CPU and memory include the main process and
+//! registered internal workers. No sampling task is created. CPU is expressed
+//! as 100% per logical core.
 
-#[path = "process_metrics/worker_cpu.rs"]
-pub(crate) mod worker_cpu;
+#[path = "process_metrics/worker_usage.rs"]
+pub(crate) mod worker_usage;
 
 use std::collections::VecDeque;
 use std::sync::Arc;
@@ -43,7 +43,8 @@ pub struct Sample {
     pub timestamp_ms: u64,
     pub cpu_percent: Option<f64>,
     pub cpu_status: CpuStatus,
-    /// Resident memory (working set on Windows), not virtual or peak memory.
+    /// Resident memory (working set on Windows) of the server and its running
+    /// workers, not virtual or peak memory. Shared pages count once per process.
     pub memory_bytes: Option<u64>,
     pub sent_bytes_per_sec: Option<f64>,
     pub received_bytes_per_sec: Option<f64>,
@@ -224,14 +225,38 @@ fn logical_cpus() -> usize {
     }
 }
 
-fn include_workers(cpu_time: Option<Duration>) -> Option<Duration> {
-    cpu_time?.checked_add(worker_cpu::cumulative_cpu()?)
+/// Adds the registered workers to the main process. A total stays unavailable
+/// when either part cannot be read.
+#[cfg(any(unix, windows))]
+fn include_workers(main: Reading) -> Reading {
+    let workers = worker_usage::sample();
+
+    Reading {
+        cpu_time: main.cpu_time.zip(workers.cpu).and_then(|(main, workers)| main.checked_add(workers)),
+        memory_bytes: main
+            .memory_bytes
+            .zip(workers.memory)
+            .and_then(|(main, workers)| main.checked_add(workers)),
+    }
+}
+
+/// The working set of a process the handle can query.
+#[cfg(windows)]
+fn working_set(process: windows_sys::Win32::Foundation::HANDLE) -> Option<u64> {
+    use windows_sys::Win32::System::ProcessStatus::{K32GetProcessMemoryInfo, PROCESS_MEMORY_COUNTERS};
+
+    // The output pointer refers to an initialized, correctly sized local struct.
+    unsafe {
+        let mut memory: PROCESS_MEMORY_COUNTERS = std::mem::zeroed();
+        let size = std::mem::size_of::<PROCESS_MEMORY_COUNTERS>() as u32;
+        memory.cb = size;
+        (K32GetProcessMemoryInfo(process, &mut memory, size) != 0).then_some(memory.WorkingSetSize as u64)
+    }
 }
 
 #[cfg(windows)]
 fn read_process() -> Reading {
     use windows_sys::Win32::Foundation::FILETIME;
-    use windows_sys::Win32::System::ProcessStatus::{K32GetProcessMemoryInfo, PROCESS_MEMORY_COUNTERS};
     use windows_sys::Win32::System::Threading::{GetCurrentProcess, GetProcessTimes};
 
     fn ticks(value: FILETIME) -> u64 {
@@ -253,19 +278,11 @@ fn read_process() -> Reading {
         } else {
             None
         };
-        let mut memory: PROCESS_MEMORY_COUNTERS = std::mem::zeroed();
-        let memory_size = std::mem::size_of::<PROCESS_MEMORY_COUNTERS>() as u32;
-        memory.cb = memory_size;
-        let memory_bytes = if K32GetProcessMemoryInfo(process, &mut memory, memory_size) != 0 {
-            Some(memory.WorkingSetSize as u64)
-        } else {
-            None
-        };
 
-        Reading {
-            cpu_time: include_workers(cpu_time),
-            memory_bytes,
-        }
+        include_workers(Reading {
+            cpu_time,
+            memory_bytes: working_set(process),
+        })
     }
 }
 
@@ -289,19 +306,25 @@ fn read_process() -> Reading {
         }
     };
 
-    Reading {
-        cpu_time: include_workers(cpu_time),
+    include_workers(Reading {
+        cpu_time,
         memory_bytes: resident_memory(),
-    }
+    })
 }
 
 #[cfg(target_os = "linux")]
 fn resident_memory() -> Option<u64> {
+    resident_memory_at("/proc/self/statm")
+}
+
+/// Resident bytes from a process's statm file.
+#[cfg(target_os = "linux")]
+fn resident_memory_at(statm: &str) -> Option<u64> {
     // statm's resident column is in pages. This cheap kernel counter can be
     // approximate; reading smaps would make regular console polling costly.
     let pages = unsafe { libc::sysconf(libc::_SC_PAGESIZE) };
     let page_size = u64::try_from(pages).ok().filter(|size| *size > 0)?;
-    let statm = std::fs::read_to_string("/proc/self/statm").ok()?;
+    let statm = std::fs::read_to_string(statm).ok()?;
     parse_resident_pages(&statm, page_size)
 }
 

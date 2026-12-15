@@ -137,7 +137,7 @@ async fn supervise_watcher(roots: Vec<PathBuf>, events: Sender<Change>, cancella
         command.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
     }
 
-    let mut child = crate::process_metrics::worker_cpu::TrackedChild::new(command.spawn().map_err(|e| format!("start watcher worker: {e}"))?);
+    let mut child = crate::process_metrics::worker_usage::TrackedChild::new(command.spawn().map_err(|e| format!("start watcher worker: {e}"))?);
     let stdin = child.stdin.take().ok_or("watcher worker stdin unavailable")?;
     let stdin = tokio::process::ChildStdin::from_std(stdin).map_err(|e| e.to_string())?;
     let stdout = child.stdout.take().ok_or("watcher worker stdout unavailable")?;
