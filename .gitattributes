@@ -2,5 +2,22 @@
 *.png binary
 *.ico binary
 
+# Fonts and audio fixtures are binary; converting line endings corrupts them.
+*.ttf binary
+*.otf binary
+*.woff binary
+*.woff2 binary
+*.mp3 binary
+*.flac binary
+*.ogg binary
+*.oga binary
+*.opus binary
+*.m4a binary
+*.mp4 binary
+*.aac binary
+*.wav binary
+*.aif binary
+*.aiff binary
+
 # Generated model weights; see crates/server/resources/vibe/README.md
 crates/server/resources/vibe/*.bin binary
