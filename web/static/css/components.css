@@ -463,7 +463,6 @@ input.file-input[type="file"] {
 }
 
 .tag,
-.role-badge,
 .status-badge {
   display: inline-flex;
   align-items: center;
@@ -494,11 +493,10 @@ input.file-input[type="file"] {
   color: var(--danger);
 }
 
-.role-badge.admin,
-.role-badge.superadmin {
-  border-color: var(--accent-border);
-  background: var(--accent-soft);
-  color: var(--accent);
+/* Roles read as plain muted text in the table. */
+.role-badge {
+  color: var(--muted);
+  white-space: nowrap;
 }
 
 .table-scroll {
@@ -691,6 +689,25 @@ tbody tr:last-child td {
 
 .icon-button.is-busy > svg { display: none; }
 .icon-button .busy-indicator { margin-inline-start: 0; }
+
+/* The spinner covers a text button's label, so the button keeps its size. */
+.button.is-busy {
+  position: relative;
+  -webkit-text-fill-color: transparent;
+}
+
+.button.is-busy > svg { visibility: hidden; }
+
+.button > .busy-indicator {
+  position: absolute;
+  inset: 0;
+  margin: 0;
+}
+
+.button > .busy-indicator .spinner {
+  border-color: color-mix(in srgb, currentColor 30%, transparent);
+  border-top-color: currentColor;
+}
 
 .is-busy { cursor: progress; }
 

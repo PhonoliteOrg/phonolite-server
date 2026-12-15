@@ -37,26 +37,6 @@
   background: var(--surface);
 }
 
-.server-actions-heading {
-  display: inline-flex;
-  align-items: center;
-  gap: 12px;
-  min-width: 0;
-}
-
-.server-actions-heading > svg {
-  width: 24px;
-  height: 24px;
-  flex-shrink: 0;
-  color: var(--ink);
-}
-
-.server-actions-card .server-actions-description {
-  margin-top: -8px;
-  font-size: 12px;
-  line-height: 1.65;
-}
-
 .server-actions-card .modal-close {
   color: var(--ink);
 }
@@ -1036,6 +1016,12 @@ body[data-page="settings"][data-settings-save-visible="true"] .content {
   padding: 14px 0;
 }
 
+/* A row action's error sits between the row's details and its actions. */
+.source-row > .row-error.visible {
+  flex: 1;
+  text-align: end;
+}
+
 .source-main {
   display: grid;
   gap: 4px;
@@ -1092,19 +1078,24 @@ body[data-page="settings"][data-settings-save-visible="true"] .content {
   gap: 4px;
 }
 
+/* Folder row actions and the add buttons above lists are bare icons. */
 #music-roots .icon-button,
-#music-roots .icon-button:hover {
+#music-roots .icon-button:hover,
+.setting-head > .icon-button,
+.setting-head > .icon-button:hover {
   border-color: transparent;
   background: transparent;
 }
 
-#music-roots .icon-button {
+#music-roots .icon-button,
+.setting-head > .icon-button {
   width: 44px;
   min-height: 44px;
   color: var(--muted);
 }
 
-#music-roots .icon-button:hover {
+#music-roots .icon-button:hover,
+.setting-head > .icon-button:hover {
   color: var(--ink);
 }
 
@@ -1112,7 +1103,8 @@ body[data-page="settings"][data-settings-save-visible="true"] .content {
   color: var(--danger);
 }
 
-#music-roots .icon-button svg {
+#music-roots .icon-button svg,
+.setting-head > .icon-button svg {
   width: 20px;
   height: 20px;
 }

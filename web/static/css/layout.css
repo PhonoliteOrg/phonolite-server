@@ -142,21 +142,23 @@
   position: relative;
 }
 
+/* An icon button centred under the status lines, at every sidebar width. */
 .nav .nav-links .nav-menu > .server-actions-toggle {
   justify-content: center;
   gap: 10px;
-  width: 100%;
+  width: 48px;
   min-height: 48px;
-  padding: 12px 14px;
+  margin-inline: auto;
+  padding: 0;
   border: 0;
   border-radius: 0;
   background: transparent;
   color: var(--muted);
-  font-size: 14px;
-  font-weight: 700;
-  letter-spacing: 1px;
-  text-align: center;
-  text-transform: uppercase;
+}
+
+.nav .nav-links .nav-menu > .server-actions-toggle svg {
+  width: 22px;
+  height: 22px;
 }
 
 .nav .nav-links .nav-menu > .server-actions-toggle:is(:hover, :focus-visible, :active) {
@@ -191,7 +193,8 @@
 .nav-library-status {
   display: flex;
   align-items: flex-start;
-  justify-content: space-between;
+  justify-content: center;
+  text-align: center;
   gap: 8px;
   margin: 0;
   color: var(--muted);

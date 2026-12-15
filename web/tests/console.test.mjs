@@ -86,6 +86,7 @@ class Element extends Events {
       if (selector === "[inert]" && element.inert) return element;
       if (selector === ".modal" && (element.className || "").split(" ").includes("modal")) return element;
       if (selector.includes("[data-modal-close]") && element.dataset.modalClose !== undefined) return element;
+      if (/^\.[\w-]+$/.test(selector) && element.classList.contains(selector.slice(1))) return element;
     }
     return null;
   }
@@ -782,7 +783,10 @@ function settingsHarness({ security = false, restartRequired = false } = {}) {
   const fetchMetadata = new Element();
   fetchMetadata.tagName = "BUTTON";
   fetchMetadata.id = "fetch-metadata";
-  form.append(fetchMetadata);
+  const fetchControl = new Element();
+  fetchControl.classList.add("setting-control");
+  fetchControl.append(fetchMetadata);
+  form.append(fetchControl);
   const unsaved = new Element();
   unsaved.className = "modal";
   unsaved.id = "modal-unsaved";
@@ -836,7 +840,7 @@ function settingsHarness({ security = false, restartRequired = false } = {}) {
   configureNavigation({ refresh() { refreshes++; return Promise.resolve(true); } });
   const lifecycle = setupSettings();
   return {
-    document, window, content, form, formError, port, save, restart, fetchMetadata, saveBar, status, unsaved, discard, stay, requests, lifecycle, nodes,
+    document, window, content, form, formError, port, save, restart, fetchMetadata, fetchControl, saveBar, status, unsaved, discard, stay, requests, lifecycle, nodes,
     refreshes: () => refreshes,
     edit(value) { port.value = value; form.emit("input"); },
     submit() { form.emit("submit", { submitter: save, preventDefault() {} }); },
@@ -957,8 +961,8 @@ test("Settings shows a restart left over from an earlier save as soon as the pag
   lifecycle.dispose();
 });
 
-test("Fetch now asks for a metadata lookup without saving or scanning, and reports a refusal inline", async () => {
-  const { fetchMetadata, formError, requests, lifecycle, status } = settingsHarness();
+test("Fetch now asks for a metadata lookup without saving or scanning, and reports a refusal in its row", async () => {
+  const { fetchMetadata, fetchControl, formError, requests, lifecycle, status } = settingsHarness();
   fetchMetadata.emit("click");
   fetchMetadata.emit("click");
   assert.equal(requests.length, 1, "a lookup already being asked for is not asked for twice");
@@ -966,12 +970,16 @@ test("Fetch now asks for a metadata lookup without saving or scanning, and repor
   assert.equal(requests[0].options.method, "POST");
   requests[0].resolve(response({ error: "Turn on a metadata source first." }, false, 409));
   await settle();
-  assert.equal(formError.textContent, "Turn on a metadata source first.");
+  const rowError = fetchControl.children.find((child) => child.classList.contains("row-error"));
+  assert.equal(rowError?.textContent, "Turn on a metadata source first.");
+  assert.equal(rowError.classList.contains("visible"), true);
+  assert.equal(formError.textContent ?? "", "", "the page error stays empty");
   assert.equal(status.textContent, "No unsaved changes");
   fetchMetadata.emit("click");
+  assert.equal(rowError.classList.contains("visible"), false, "a retry clears the row's error");
   requests[1].resolve(response({ ok: true }, true, 202));
   await settle();
-  assert.equal(formError.textContent, "");
+  assert.equal(rowError.textContent, "");
   lifecycle.dispose();
 });
 

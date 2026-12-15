@@ -26,8 +26,8 @@
     <a href="/settings" {{nav_settings_current}}>{{icon:lucide/settings}}<span>Settings</span></a>
     <div class="nav-menu">
       <div id="library-index-status" class="nav-status-list" role="status" aria-live="polite" hidden></div>
-      <button class="nav-icon server-actions-toggle" type="button" id="nav-menu-toggle" aria-haspopup="dialog" aria-controls="nav-modal">
-        {{icon:lucide/square-power}}<span>Server actions</span>
+      <button class="nav-icon server-actions-toggle" type="button" id="nav-menu-toggle" aria-haspopup="dialog" aria-controls="nav-modal" aria-label="Server actions" title="Server actions">
+        {{icon:lucide/power}}
       </button>
       <p class="nav-server-version" aria-label="Server version {{server_version}}">v{{server_version}}</p>
     </div>
@@ -36,17 +36,13 @@
     </div>
   </div>
 </header>
-<div class="modal server-actions-modal" id="nav-modal" role="dialog" aria-modal="true" aria-labelledby="nav-modal-title" aria-describedby="nav-modal-description" aria-hidden="true">
+<div class="modal server-actions-modal" id="nav-modal" role="dialog" aria-modal="true" aria-labelledby="nav-modal-title" aria-hidden="true">
   <div class="modal-backdrop" data-modal-close></div>
   <div class="modal-card server-actions-card" tabindex="-1">
     <div class="modal-header">
-      <div class="server-actions-heading">
-        {{icon:lucide/square-power}}
-        <h2 id="nav-modal-title">Server actions</h2>
-      </div>
+      <h2 id="nav-modal-title">Server actions</h2>
       <button class="modal-close" type="button" data-modal-close aria-label="Close">{{icon:lucide/x}}</button>
     </div>
-    <p class="muted server-actions-description" id="nav-modal-description">Manage this server or end your admin session.</p>
     <p id="server-action-error" class="inline-error" role="alert"></p>
     <div class="server-action-list">
       <form class="server-action-form" method="post" action="/logout">
@@ -60,7 +56,7 @@
         <span class="server-action-copy"><span class="server-action-label">Restart server</span><span class="server-action-description">Restart Phonolite and interrupt active streams.</span></span>
       </button>
       <button class="server-action danger" type="button" data-action="shutdown">
-        {{icon:lucide/square-power}}
+        {{icon:lucide/power}}
         <span class="server-action-copy"><span class="server-action-label">Shut down</span><span class="server-action-description">Stop Phonolite and end active streams.</span></span>
       </button>
     </div>

@@ -5,6 +5,24 @@ import { setupMetadataBackup } from "./metadata-backup.js";
 import { setupServerSecurity } from "./server-security.js";
 import { setupVibeSettings } from "./vibe-settings.js";
 
+// An action's error sits in the row of the control that triggered it. Controls
+// outside a settings or source row report through the page error.
+function rowError(element, create) {
+  const control = element?.closest?.(".setting-control");
+  const row = control ? null : element?.closest?.(".source-row");
+  const host = control || row;
+  if (!host) return null;
+  let error = [...host.children].find((child) => child.classList?.contains("row-error")) || null;
+  if (!error && create) {
+    error = document.createElement("p");
+    error.classList.add("inline-error", "row-error");
+    const actions = row && [...row.children].find((child) => child.classList?.contains("source-actions"));
+    if (actions) row.insertBefore(error, actions);
+    else host.append(error);
+  }
+  return error;
+}
+
 // Requests and listeners belong to one mounted settings view. A late result
 // must never update another page after navigation.
 function createSettingsScope(formError) {
@@ -27,10 +45,12 @@ function createSettingsScope(formError) {
       }, delay);
       timers.add(timer);
     },
-    async run(element, label, task, onError = (error) => showInlineError(formError, error.message)) {
+    showError(element, message) { showInlineError(rowError(element, true) || formError, message); },
+    async run(element, label, task, onError = (error) => scope.showError(element, error.message)) {
       if (controller.signal.aborted || pending.has(element)) return;
       pending.add(element);
       clearInlineError(formError);
+      clearInlineError(rowError(element, false));
       const finish = beginBusy(element, label);
       try { return await task(); }
       catch (error) { if (!controller.signal.aborted && error.name !== "AbortError") onError(error); }
@@ -175,7 +195,7 @@ function setupMetadataSources(scope) {
       toggle.disabled = true;
       try { await scope.request(`/settings/metadata/${toggle.dataset.sourceId}/toggle`, params); }
       finally { toggle.disabled = false; }
-    }, (error) => { toggle.checked = !enabled; showInlineError(document.getElementById("settings-error"), error.message); });
+    }, (error) => { toggle.checked = !enabled; scope.showError(toggle, error.message); });
   });
   scope.listen(addForm, "submit", (event) => {
     event.preventDefault(); clearInlineError(addError);
@@ -306,7 +326,7 @@ export function setupSettings() {
       debugToggle.disabled = true;
       try { await scope.request("/settings/logging/debug", params); }
       finally { debugToggle.disabled = false; }
-    }, (error) => { debugToggle.checked = !enabled; showInlineError(formError, error.message); });
+    }, (error) => { debugToggle.checked = !enabled; scope.showError(debugToggle, error.message); });
   });
   scope.listen(reindexButton, "click", (event) => { event.preventDefault(); openModal(reindexModal); });
   scope.listen(document.getElementById("confirm-reindex"), "click", () => { closeModal(reindexModal); submitSettings(reindexButton); });
