@@ -333,35 +333,69 @@ impl PlatformProcess {
     fn read(&mut self) -> Option<Usage> {
         use std::os::windows::io::AsRawHandle;
 
-        use windows_sys::Win32::Foundation::{FILETIME, WAIT_OBJECT_0, WAIT_TIMEOUT};
-        use windows_sys::Win32::System::Threading::{GetProcessTimes, WaitForSingleObject};
-
-        unsafe {
-            // A retained handle remains valid after wait/reap and cannot refer
-            // to a reused PID. Read terminal CPU after observing process exit.
-            let exited = match WaitForSingleObject(self.0.as_raw_handle(), 0) {
-                WAIT_OBJECT_0 => true,
-                WAIT_TIMEOUT => false,
-                _ => return None,
-            };
-
-            let mut creation: FILETIME = std::mem::zeroed();
-            let mut exit: FILETIME = std::mem::zeroed();
-            let mut kernel: FILETIME = std::mem::zeroed();
-            let mut user: FILETIME = std::mem::zeroed();
-            if GetProcessTimes(self.0.as_raw_handle(), &mut creation, &mut exit, &mut kernel, &mut user) == 0 {
-                return None;
-            }
-
-            let ticks = |time: FILETIME| (u64::from(time.dwHighDateTime) << 32) | u64::from(time.dwLowDateTime);
-            let ticks = ticks(kernel).checked_add(ticks(user))?;
-
-            Some(Usage {
-                cpu: Duration::new(ticks / 10_000_000, ((ticks % 10_000_000) * 100) as u32),
-                memory: if exited { None } else { super::working_set(self.0.as_raw_handle()) },
-                exited,
-            })
+        // A retained handle remains valid after wait/reap and cannot refer
+        // to a reused PID. Read terminal CPU after observing process exit.
+        let handle = self.0.as_raw_handle();
+        let exited = |cpu| Usage {
+            cpu,
+            memory: None,
+            exited: true,
+        };
+        if has_exited(handle)? {
+            return Some(exited(cpu_time(handle)?));
         }
+
+        let cpu = cpu_time(handle)?;
+        match super::working_set(handle) {
+            Some(memory) => Some(Usage {
+                cpu,
+                memory: Some(memory),
+                exited: false,
+            }),
+            // A worker that exits between the check above and the memory read
+            // has no memory left to report; take its final CPU instead.
+            None if has_exited(handle)? => Some(exited(cpu_time(handle)?)),
+            None => Some(Usage {
+                cpu,
+                memory: None,
+                exited: false,
+            }),
+        }
+    }
+}
+
+#[cfg(windows)]
+fn has_exited(handle: std::os::windows::io::RawHandle) -> Option<bool> {
+    use windows_sys::Win32::Foundation::{WAIT_OBJECT_0, WAIT_TIMEOUT};
+    use windows_sys::Win32::System::Threading::WaitForSingleObject;
+
+    // A zero timeout only checks whether the process has finished.
+    match unsafe { WaitForSingleObject(handle, 0) } {
+        WAIT_OBJECT_0 => Some(true),
+        WAIT_TIMEOUT => Some(false),
+        _ => None,
+    }
+}
+
+#[cfg(windows)]
+fn cpu_time(handle: std::os::windows::io::RawHandle) -> Option<Duration> {
+    use windows_sys::Win32::Foundation::FILETIME;
+    use windows_sys::Win32::System::Threading::GetProcessTimes;
+
+    // All output pointers refer to initialized local structs.
+    unsafe {
+        let mut creation: FILETIME = std::mem::zeroed();
+        let mut exit: FILETIME = std::mem::zeroed();
+        let mut kernel: FILETIME = std::mem::zeroed();
+        let mut user: FILETIME = std::mem::zeroed();
+        if GetProcessTimes(handle, &mut creation, &mut exit, &mut kernel, &mut user) == 0 {
+            return None;
+        }
+
+        let ticks = |time: FILETIME| (u64::from(time.dwHighDateTime) << 32) | u64::from(time.dwLowDateTime);
+        let ticks = ticks(kernel).checked_add(ticks(user))?;
+
+        Some(Duration::new(ticks / 10_000_000, ((ticks % 10_000_000) * 100) as u32))
     }
 }
 
@@ -627,6 +661,24 @@ mod tests {
         let totals = ledger.sample(read);
         assert_eq!(totals.memory, None);
         assert_eq!(totals.cpu, Some(Duration::from_millis(40)));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn windows_reads_memory_while_running_and_final_cpu_after_exit() {
+        let mut child = std::process::Command::new("cmd")
+            .args(["/C", "ping -n 2 127.0.0.1 >NUL"])
+            .spawn()
+            .unwrap();
+        let mut process = PlatformProcess::new(&child).unwrap();
+        let running = process.read().unwrap();
+        assert!(!running.exited);
+        assert!(running.memory.is_some_and(|bytes| bytes > 0));
+        child.wait().unwrap();
+        let finished = process.read().unwrap();
+        assert!(finished.exited);
+        assert_eq!(finished.memory, None);
+        assert!(finished.cpu >= running.cpu);
     }
 
     #[test]

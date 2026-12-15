@@ -1,4 +1,4 @@
-//! On-demand server CPU (including workers), main-process memory and live playback.
+//! On-demand server CPU and memory (both including workers) and live playback.
 
 use axum::{
     extract::State,
