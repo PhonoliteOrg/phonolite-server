@@ -779,6 +779,10 @@ function settingsHarness({ security = false, restartRequired = false } = {}) {
   restart.tagName = "BUTTON";
   restart.id = "restart-server";
   saveBar.append(save, restart, status);
+  const fetchMetadata = new Element();
+  fetchMetadata.tagName = "BUTTON";
+  fetchMetadata.id = "fetch-metadata";
+  form.append(fetchMetadata);
   const unsaved = new Element();
   unsaved.className = "modal";
   unsaved.id = "modal-unsaved";
@@ -791,7 +795,7 @@ function settingsHarness({ security = false, restartRequired = false } = {}) {
   unsaved.append(card);
   content.append(form, saveBar, formError);
   document.body.append(content, unsaved);
-  const nodes = { settings: form, "settings-save-bar": saveBar, "save-settings": save, "restart-server": restart, "settings-save-status": status, "settings-error": formError, "modal-unsaved": unsaved, "unsaved-discard": discard, "unsaved-stay": stay };
+  const nodes = { settings: form, "settings-save-bar": saveBar, "save-settings": save, "restart-server": restart, "fetch-metadata": fetchMetadata, "settings-save-status": status, "settings-error": formError, "modal-unsaved": unsaved, "unsaved-discard": discard, "unsaved-stay": stay };
   if (security) {
     for (const id of ["open-rotate-keys", "modal-rotate-keys", "form-rotate-keys", "rotate-keys-password", "rotate-keys-confirm", "confirm-rotate-keys", "rotate-keys-error", "server-security-status", "server-security-error"]) {
       nodes[id] = new Element(); nodes[id].id = id;
@@ -832,7 +836,7 @@ function settingsHarness({ security = false, restartRequired = false } = {}) {
   configureNavigation({ refresh() { refreshes++; return Promise.resolve(true); } });
   const lifecycle = setupSettings();
   return {
-    document, window, content, form, formError, port, save, restart, saveBar, status, unsaved, discard, stay, requests, lifecycle, nodes,
+    document, window, content, form, formError, port, save, restart, fetchMetadata, saveBar, status, unsaved, discard, stay, requests, lifecycle, nodes,
     refreshes: () => refreshes,
     edit(value) { port.value = value; form.emit("input"); },
     submit() { form.emit("submit", { submitter: save, preventDefault() {} }); },
@@ -950,6 +954,24 @@ test("Settings shows a restart left over from an earlier save as soon as the pag
   assert.equal(saveBar.hidden, false);
   assert.equal(status.textContent, "Restart to apply");
   assert.equal(restart.hidden, false);
+  lifecycle.dispose();
+});
+
+test("Fetch now asks for a metadata lookup without saving or scanning, and reports a refusal inline", async () => {
+  const { fetchMetadata, formError, requests, lifecycle, status } = settingsHarness();
+  fetchMetadata.emit("click");
+  fetchMetadata.emit("click");
+  assert.equal(requests.length, 1, "a lookup already being asked for is not asked for twice");
+  assert.equal(requests[0].url, "/settings/metadata/fetch");
+  assert.equal(requests[0].options.method, "POST");
+  requests[0].resolve(response({ error: "Turn on a metadata source first." }, false, 409));
+  await settle();
+  assert.equal(formError.textContent, "Turn on a metadata source first.");
+  assert.equal(status.textContent, "No unsaved changes");
+  fetchMetadata.emit("click");
+  requests[1].resolve(response({ ok: true }, true, 202));
+  await settle();
+  assert.equal(formError.textContent, "");
   lifecycle.dispose();
 });
 

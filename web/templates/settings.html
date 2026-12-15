@@ -73,6 +73,12 @@
         <span class="unit">seconds</span>
       </div>
     </div>
+    <div class="setting">
+      <div class="setting-label"><span>Fetch metadata</span></div>
+      <div class="setting-control">
+        <button class="button" type="button" id="fetch-metadata">Fetch now</button>
+      </div>
+    </div>
   </section>
 
   <section class="settings-group" aria-labelledby="settings-playback-title" id="vibe-settings">
@@ -204,7 +210,7 @@
         <p class="hint">Deletes downloaded metadata and artwork, then rescans.</p>
       </div>
       <div class="setting-control">
-        <button class="button warn" type="submit" id="open-reindex" data-action="reindex" formaction="/settings/reindex" formmethod="post">Reindex library</button>
+        <button class="button" type="submit" id="open-reindex" data-action="reindex" formaction="/settings/reindex" formmethod="post">Reindex library</button>
       </div>
     </div>
     <div class="setting">
@@ -213,7 +219,7 @@
         <p class="hint">Restarts the server and signs everyone out.</p>
       </div>
       <div class="setting-control">
-        <button class="button danger" type="button" id="open-rotate-keys">Regenerate keys</button>
+        <button class="button" type="button" id="open-rotate-keys">Regenerate keys</button>
       </div>
       <div class="setting-detail">
         <p class="hint" id="server-security-status" role="status" aria-live="polite"></p>

@@ -344,6 +344,9 @@ export function setupSettings() {
     if (!(await canLeave()) || scope.signal.aborted) return;
     event.target.requestSubmit?.(event.submitter || undefined);
   }, true);
+  // Looks up metadata without a file scan; the sidebar shows progress from its next poll.
+  const fetchButton = document.getElementById("fetch-metadata");
+  scope.listen(fetchButton, "click", () => scope.run(fetchButton, "Fetching metadata", () => scope.request("/settings/metadata/fetch", new URLSearchParams())));
   setupServerSecurity(scope, canLeave);
   updateDirty();
   return {

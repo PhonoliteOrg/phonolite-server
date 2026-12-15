@@ -20,7 +20,7 @@ use crate::assets::{
     resolve_cover_source, CoverCacheKey,
 };
 use crate::http::{json_error_response, redirect_to, wants_json};
-use crate::scan::start_rescan;
+use crate::scan::{start_cover_sweep, start_enrichment_sweep, start_rescan};
 use crate::state::LibraryStatus;
 use crate::state::{AdminLibraryQuery, AlbumMetadataStatus, AppState, ArtistCoverQuery, LibraryStatusResponse};
 use view::admin_library_page;
@@ -367,6 +367,31 @@ pub async fn admin_artist_cover(
     };
 
     crate::artwork_cache::artist_response(&state, &artist_id, &query, source, &headers).await
+}
+
+/// Looks up metadata for the whole library without rescanning its files, within the usual per-scan limit.
+pub async fn admin_fetch_metadata(State(state): State<AppState>, headers: HeaderMap) -> Response {
+    if let Err(response) = require_admin_json(&state, &headers) {
+        return response;
+    }
+    if !state.config.read().external_metadata_sources.iter().any(|source| source.enabled) {
+        return json_error_response(StatusCode::CONFLICT, "Turn on a metadata source first.");
+    }
+
+    let library = {
+        let guard = state.library_state.read();
+        match (&guard.status, &guard.library) {
+            (LibraryStatus::Ready(_), Some(library)) => library.clone(),
+            // A scan runs the same lookups when it finishes.
+            (LibraryStatus::Scanning { .. }, _) => {
+                return json_error_response(StatusCode::CONFLICT, "Wait for the scan to finish.");
+            }
+            (status, _) => return json_error_response(StatusCode::CONFLICT, super::library_status_message(status)),
+        }
+    };
+    start_enrichment_sweep(state.clone(), library.clone(), false);
+    start_cover_sweep(state, library);
+    (StatusCode::ACCEPTED, Json(serde_json::json!({ "ok": true }))).into_response()
 }
 
 pub async fn admin_scan(State(state): State<AppState>, headers: HeaderMap) -> Response {

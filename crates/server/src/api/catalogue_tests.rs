@@ -588,6 +588,56 @@ async fn admin_login_bounds_password_work_and_form_size() {
 }
 
 #[tokio::test]
+async fn fetching_metadata_needs_an_admin_an_enabled_source_and_a_ready_library() {
+    async fn fetch(state: &AppState, token: &str) -> Response {
+        let request = Request::builder()
+            .method("POST")
+            .uri("/settings/metadata/fetch")
+            .header(header::HOST, "127.0.0.1:3002")
+            .header(header::ORIGIN, "https://127.0.0.1:3002")
+            .header(header::COOKIE, format!("phonolite_session={token}"))
+            .body(Body::empty())
+            .unwrap();
+        crate::admin::admin_router(state.clone(), "127.0.0.1:3002".parse().unwrap())
+            .oneshot(request)
+            .await
+            .unwrap()
+    }
+
+    let mut fixture = Fixture::new();
+    fixture.state.auth = AuthStore::new(memory_database(), Duration::from_secs(3600));
+    let auth = &fixture.state.auth;
+    auth.init_tables().unwrap();
+    let owner = auth.create_superadmin("metadata-owner", "test-password").unwrap();
+    let owner_token = auth.create_console_session(&owner.id).unwrap().token;
+    let user = auth.create_user("metadata-user", "test-password", UserRole::User).unwrap();
+    let user_token = auth.create_console_session(&user.id).unwrap().token;
+
+    assert_eq!(fetch(&fixture.state, &user_token).await.status(), StatusCode::FORBIDDEN);
+    let response = fetch(&fixture.state, &owner_token).await;
+    assert_eq!(response.status(), StatusCode::CONFLICT);
+    assert_eq!(json(response).await["error"], "Turn on a metadata source first.");
+
+    fixture.state.config.write().external_metadata_sources = vec![crate::config::MetadataSourceConfig {
+        enabled: true,
+        ..Default::default()
+    }];
+    // A stopping server queues nothing, so the accepted request reaches no metadata provider.
+    fixture.state.shutdown.cancel();
+    let response = fetch(&fixture.state, &owner_token).await;
+    assert_eq!(response.status(), StatusCode::ACCEPTED);
+    assert_eq!(json(response).await["ok"], true);
+
+    fixture.state.library_state.write().status = LibraryStatus::Scanning {
+        started: std::time::SystemTime::now(),
+        progress: Default::default(),
+    };
+    let response = fetch(&fixture.state, &owner_token).await;
+    assert_eq!(response.status(), StatusCode::CONFLICT);
+    assert_eq!(json(response).await["error"], "Wait for the scan to finish.");
+}
+
+#[tokio::test]
 async fn admin_performance_requires_a_current_admin_cookie_and_supports_both_views() {
     async fn request(state: &AppState, uri: &str, token: Option<&str>, view: bool) -> Response {
         let mut request = Request::builder().uri(uri).header(header::HOST, "127.0.0.1:3002");

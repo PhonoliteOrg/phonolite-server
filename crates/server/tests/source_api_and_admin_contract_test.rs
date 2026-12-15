@@ -180,6 +180,7 @@ fn admin_router_and_settings_validation_match_requirements() {
             "\"/settings\",",
             ".route(\"/settings/reindex\", post(library::admin_reindex))",
             ".route(\"/settings/scan\", post(library::admin_scan))",
+            ".route(\"/settings/metadata/fetch\", post(library::admin_fetch_metadata))",
             "\"/users\",",
             "index_path is required",
             "metadata_path is required",

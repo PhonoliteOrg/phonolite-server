@@ -61,6 +61,7 @@ pub fn admin_router(state: AppState, address: std::net::SocketAddr) -> Router {
         .route("/settings/metadata/:source_id/delete", post(settings::admin_delete_metadata_source))
         .route("/settings/metadata/:source_id/toggle", post(settings::admin_toggle_metadata_source))
         .route("/settings/metadata/test", post(settings::admin_test_metadata_source))
+        .route("/settings/metadata/fetch", post(library::admin_fetch_metadata))
         .route("/settings/folders", get(settings::admin_browse_folders))
         .route("/settings/music-roots/add", post(settings::admin_add_music_root))
         .route("/settings/music-roots/:root_id/update", post(settings::admin_update_music_root))
