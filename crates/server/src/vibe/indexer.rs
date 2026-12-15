@@ -9,7 +9,7 @@ use serde::Serialize;
 use tokio_util::sync::CancellationToken;
 
 use super::embedding::MODEL;
-use super::pass::{self, PassContext, PassKind, PassProgress, VectorSummary};
+use super::pass::{self, CountChange, PassContext, PassKind, PassProgress, VectorSummary};
 use crate::state::AppState;
 
 /// Starts and stops VIBE indexing passes. Clones share one owner.
@@ -24,6 +24,9 @@ struct Inner {
     /// Advances whenever stored vectors change, independently of the catalogue revision, so counts know to refresh
     /// without every app reloading its catalogue.
     vectors_revision: AtomicU64,
+    /// Held while counting from the catalogue, so status requests that find the counts stale wait for one count
+    /// instead of each reading every track.
+    counting: tokio::sync::Mutex<()>,
 }
 
 #[derive(Default)]
@@ -187,7 +190,7 @@ impl VibeIndexer {
                 launch_limit: pass::server_launch_limit(&state),
             };
             let started = Instant::now();
-            let result = pass::run(&context, kind, &cancel, &progress, || indexer.vectors_changed()).await;
+            let result = pass::run(&context, kind, &cancel, &progress, |change| indexer.vectors_changed(change)).await;
             report(&state, &result, &progress, cancel.is_cancelled(), started);
             drop(finished);
         });
@@ -224,14 +227,28 @@ impl VibeIndexer {
         self.inner.vectors_revision.load(Ordering::Acquire)
     }
 
-    fn vectors_changed(&self) {
-        self.inner.vectors_revision.fetch_add(1, Ordering::Release);
+    /// Advances the revision. With `change`, counts cached at the previous revision move with it, so a pass does not
+    /// make the next status request read every track after each batch.
+    fn vectors_changed(&self, change: Option<CountChange>) {
+        let mut guard = self.inner.state.lock();
+        let revision = self.inner.vectors_revision.fetch_add(1, Ordering::Release) + 1;
+        let Some(change) = change else {
+            return;
+        };
+
+        if let Some(cached) = guard.summary.as_mut().filter(|cached| cached.vectors + 1 == revision) {
+            if change.apply(&mut cached.summary) {
+                cached.vectors = revision;
+            } else {
+                guard.summary = None;
+            }
+        }
     }
 
     /// Vectors were written outside a pass, by a backup restore. A running pass planned its tracks before that, so it
     /// stops and starts again to skip the tracks that now have vectors.
     pub(crate) fn vectors_restored(&self) {
-        self.vectors_changed();
+        self.vectors_changed(None);
         let mut guard = self.inner.state.lock();
         let Some(kind) = guard.pass.as_ref().map(|pass| pass.kind) else {
             return;
@@ -246,14 +263,19 @@ impl VibeIndexer {
     /// Counts from the catalogue and the stored rows, recomputed only after either changes.
     async fn summary(&self, state: &AppState) -> Option<VectorSummary> {
         let library = state.library_state.read().library.clone()?;
-        let catalogue = library.catalog_generation();
-        let vectors = self.inner.vectors_revision.load(Ordering::Acquire);
-        if let Some(cached) = &self.inner.state.lock().summary {
-            if cached.catalogue == catalogue && cached.vectors == vectors {
-                return Some(cached.summary);
-            }
+        if let Some(summary) = self.cached_summary(&library) {
+            return Some(summary);
         }
 
+        let _counting = self.inner.counting.lock().await;
+        // The count this request waited for may have brought the counts up to date.
+        if let Some(summary) = self.cached_summary(&library) {
+            return Some(summary);
+        }
+
+        // Read before the rows, so counts that include a later batch are only ever labelled older than they are.
+        let catalogue = library.catalog_generation();
+        let vectors = self.inner.vectors_revision.load(Ordering::Acquire);
         let entries = state
             .shutdown
             .spawn_blocking_named("VIBE vector counts", move || library.track_vector_entries())
@@ -270,9 +292,29 @@ impl VibeIndexer {
             }
         };
 
-        self.inner.state.lock().summary = Some(CachedSummary { catalogue, vectors, summary });
+        let mut guard = self.inner.state.lock();
+        // A batch stored during the count may have already moved the cached counts past it.
+        let newer = guard
+            .summary
+            .as_ref()
+            .is_some_and(|cached| cached.catalogue == catalogue && cached.vectors > vectors);
+        if !newer {
+            guard.summary = Some(CachedSummary { catalogue, vectors, summary });
+        }
 
         Some(summary)
+    }
+
+    fn cached_summary(&self, library: &library::Library) -> Option<VectorSummary> {
+        let catalogue = library.catalog_generation();
+        let vectors = self.inner.vectors_revision.load(Ordering::Acquire);
+        let guard = self.inner.state.lock();
+
+        guard
+            .summary
+            .as_ref()
+            .filter(|cached| cached.catalogue == catalogue && cached.vectors == vectors)
+            .map(|cached| cached.summary)
     }
 }
 
@@ -334,5 +376,47 @@ mod tests {
         assert_eq!(indexer.vectors_revision(), 2);
         assert!(cancel.is_cancelled());
         assert_eq!(indexer.inner.state.lock().queued, Some(PassKind::Manual));
+    }
+
+    #[test]
+    fn stored_batches_move_cached_counts_instead_of_discarding_them() {
+        let indexer = VibeIndexer::default();
+        let counts = |indexed, waiting| VectorSummary {
+            tracks: 10,
+            indexed,
+            unreadable: 0,
+            waiting,
+        };
+        let cache = |vectors, summary| {
+            indexer.inner.state.lock().summary = Some(CachedSummary {
+                catalogue: 0,
+                vectors,
+                summary,
+            });
+        };
+        let cached = || indexer.inner.state.lock().summary.as_ref().map(|cached| (cached.vectors, cached.summary));
+        let three = CountChange {
+            from_waiting: 3,
+            to_indexed: 3,
+            ..CountChange::default()
+        };
+
+        cache(0, counts(0, 10));
+        indexer.vectors_changed(Some(three));
+        assert_eq!(cached(), Some((1, counts(3, 7))));
+
+        // Counts from before an earlier batch stay stale, so the next request counts again.
+        cache(0, counts(0, 10));
+        indexer.vectors_changed(Some(three));
+        assert_eq!(cached(), Some((0, counts(0, 10))));
+
+        // A batch that skipped rows says nothing about the counts.
+        cache(2, counts(3, 7));
+        indexer.vectors_changed(None);
+        assert_eq!(cached(), Some((2, counts(3, 7))));
+
+        cache(3, counts(0, 2));
+        indexer.vectors_changed(Some(three));
+        assert_eq!(cached(), None, "counts with too few waiting tracks are dropped");
     }
 }

@@ -107,11 +107,50 @@ pub(crate) struct VectorSummary {
     pub(crate) waiting: usize,
 }
 
+/// How a committed batch moved tracks between the counts of a [`VectorSummary`].
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(super) struct CountChange {
+    pub(super) from_waiting: usize,
+    pub(super) from_unreadable: usize,
+    pub(super) to_indexed: usize,
+    pub(super) to_unreadable: usize,
+}
+
+impl CountChange {
+    fn add(&mut self, was_unreadable: bool, record: &TrackVectorRecord) {
+        if was_unreadable {
+            self.from_unreadable += 1;
+        } else {
+            self.from_waiting += 1;
+        }
+
+        match record {
+            TrackVectorRecord::Vectors { .. } => self.to_indexed += 1,
+            TrackVectorRecord::Unreadable => self.to_unreadable += 1,
+        }
+    }
+
+    /// Moves the tracks in `summary`. Returns `false`, leaving `summary` unusable, when it has fewer tracks to move
+    /// than the change says, which means it was counted from different rows.
+    pub(super) fn apply(&self, summary: &mut VectorSummary) -> bool {
+        let moved = (|| {
+            summary.waiting = summary.waiting.checked_sub(self.from_waiting)?;
+            summary.unreadable = summary.unreadable.checked_sub(self.from_unreadable)?.checked_add(self.to_unreadable)?;
+            summary.indexed = summary.indexed.checked_add(self.to_indexed)?;
+            Some(())
+        })();
+
+        moved.is_some()
+    }
+}
+
 /// One track to embed.
 struct WorkItem {
     track_id: String,
     source: PathBuf,
     file_stamp: u32,
+    /// The track counts as unreadable until this pass stores its row, otherwise as waiting.
+    was_unreadable: bool,
 }
 
 pub(super) fn summarize(entries: &[TrackVectorEntry]) -> VectorSummary {
@@ -137,6 +176,10 @@ pub(super) fn needs_work(entry: &TrackVectorEntry, kind: PassKind) -> bool {
         Some(TrackVectorRecord::Unreadable) => kind == PassKind::Manual,
         Some(TrackVectorRecord::Vectors { .. }) => false,
     }
+}
+
+fn is_unreadable(entry: &TrackVectorEntry) -> bool {
+    matches!(current(entry).map(|stored| &stored.record), Some(TrackVectorRecord::Unreadable))
 }
 
 /// The stored row, when the built-in model wrote it for the track's current file.
@@ -167,7 +210,8 @@ pub(super) fn server_launch_limit(state: &AppState) -> impl Fn() -> usize {
     }
 }
 
-/// Runs one pass until every planned track is done or `cancel` fires. `stored` runs after each batch is committed.
+/// Runs one pass until every planned track is done or `cancel` fires. `stored` runs after each batch is committed,
+/// with how the batch moved tracks between the counts, or `None` when it skipped rows for tracks a scan removed.
 ///
 /// Embedding runs in background worker processes. A file that fails to embed is recorded as unreadable, so automatic
 /// passes skip it until its file changes or an administrator presses the index button again.
@@ -180,7 +224,7 @@ pub(super) async fn run<L: Fn() -> usize>(
     kind: PassKind,
     cancel: &CancellationToken,
     progress: &PassProgress,
-    stored: impl Fn(),
+    stored: impl Fn(Option<CountChange>),
 ) -> Result<(), String> {
     let PassContext {
         library,
@@ -203,6 +247,7 @@ pub(super) async fn run<L: Fn() -> usize>(
             Some(WorkItem {
                 source: library.resolve_relpath(&entry.file_relpath)?,
                 file_stamp: file_stamp(entry.file_size),
+                was_unreadable: is_unreadable(&entry),
                 track_id: entry.track_id,
             })
         })
@@ -213,6 +258,7 @@ pub(super) async fn run<L: Fn() -> usize>(
     let mut pending = work.into_iter();
     let mut running = JoinSet::new();
     let mut batch = Vec::new();
+    let mut change = CountChange::default();
     loop {
         while !cancel.is_cancelled() && running.len() < launch_limit() {
             let Some(item) = pending.next() else {
@@ -266,19 +312,20 @@ pub(super) async fn run<L: Fn() -> usize>(
                 }
             }
         };
+        change.add(item.was_unreadable, &record.record);
         batch.push((item.track_id, record));
 
         if batch.len() >= BATCH {
-            store(shutdown, library, std::mem::take(&mut batch)).await?;
-            stored();
+            let complete = store(shutdown, library, std::mem::take(&mut batch)).await?;
+            stored(complete.then_some(std::mem::take(&mut change)));
         }
     }
 
     // Dropping the remaining jobs cancels them; their supervisors kill and reap the worker processes.
     drop(running);
     if !batch.is_empty() {
-        store(shutdown, library, batch).await?;
-        stored();
+        let complete = store(shutdown, library, batch).await?;
+        stored(complete.then_some(change));
     }
 
     Ok(())
@@ -289,13 +336,15 @@ fn is_transient(error: &str) -> bool {
     error.starts_with("source worker launch failed")
 }
 
-async fn store(shutdown: &Shutdown, library: &Library, rows: Vec<(String, StoredTrackVectors)>) -> Result<(), String> {
+/// Stores one batch and returns whether every row was written.
+async fn store(shutdown: &Shutdown, library: &Library, rows: Vec<(String, StoredTrackVectors)>) -> Result<bool, String> {
     let library = library.clone();
-    shutdown
+    let count = rows.len();
+    let written = shutdown
         .spawn_blocking_named("VIBE vector batch", move || library.put_track_vectors(&rows))
         .await
         .map_err(|error| error.to_string())?
         .map_err(|error| error.to_string())?;
 
-    Ok(())
+    Ok(written == count)
 }

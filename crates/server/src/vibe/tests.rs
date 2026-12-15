@@ -7,7 +7,7 @@ use tokio_util::sync::CancellationToken;
 use super::embedding::Model;
 use super::excerpts::excerpt_starts;
 use super::network::PER_FACET;
-use super::pass::{needs_work, run, summarize, PassContext, PassKind, PassProgress, VectorSummary};
+use super::pass::{needs_work, run, summarize, CountChange, PassContext, PassKind, PassProgress, VectorSummary};
 use super::resample::{design_filter, resample};
 use super::{embed_file, TrackEmbedding, MODEL};
 use crate::shutdown::Shutdown;
@@ -295,22 +295,60 @@ async fn a_pass_indexes_readable_tracks_and_records_unreadable_ones() {
         shutdown: Shutdown::new(),
         launch_limit: || 2,
     };
+    let counts = || summarize(&library.track_vector_entries().unwrap());
+    // Each pass also checks that the changes it reports move the counts from before it to a fresh count after it.
     let pass = |kind| {
         let context = &context;
         async move {
+            let mut moved = counts();
+            let changes = parking_lot::Mutex::new(Vec::new());
             let progress = PassProgress::default();
-            run(context, kind, &CancellationToken::new(), &progress, || {}).await.unwrap();
+            run(context, kind, &CancellationToken::new(), &progress, |change| changes.lock().push(change))
+                .await
+                .unwrap();
+            for change in changes.into_inner() {
+                assert!(change.expect("no rows were skipped").apply(&mut moved));
+            }
+            assert_eq!(moved, counts());
             [&progress.total, &progress.indexed, &progress.unreadable].map(|count| count.load(Ordering::Relaxed))
         }
     };
 
     assert_eq!(pass(PassKind::Automatic).await, [2, 1, 1]);
-    let counts = summarize(&library.track_vector_entries().unwrap());
-    assert_eq!((counts.indexed, counts.unreadable, counts.waiting), (1, 1, 0));
+    let after = counts();
+    assert_eq!((after.indexed, after.unreadable, after.waiting), (1, 1, 0));
 
     // Later scans leave the unreadable file alone; the index button tries it again.
     assert_eq!(pass(PassKind::Automatic).await, [0, 0, 0]);
     assert_eq!(pass(PassKind::Manual).await, [1, 0, 1]);
+}
+
+#[test]
+fn a_count_change_refuses_counts_that_lack_the_tracks_it_moves() {
+    let change = CountChange {
+        from_waiting: 2,
+        from_unreadable: 1,
+        to_indexed: 2,
+        to_unreadable: 1,
+    };
+    let mut counts = VectorSummary {
+        tracks: 4,
+        indexed: 1,
+        unreadable: 1,
+        waiting: 2,
+    };
+    assert!(change.apply(&mut counts));
+    assert_eq!(
+        counts,
+        VectorSummary {
+            tracks: 4,
+            indexed: 3,
+            unreadable: 1,
+            waiting: 0,
+        }
+    );
+
+    assert!(!change.apply(&mut counts), "no waiting tracks are left to move");
 }
 
 #[tokio::test]
@@ -341,7 +379,7 @@ async fn a_stopped_pass_launches_nothing() {
     cancel.cancel();
     let progress = PassProgress::default();
 
-    run(&context, PassKind::Manual, &cancel, &progress, || {}).await.unwrap();
+    run(&context, PassKind::Manual, &cancel, &progress, |_| {}).await.unwrap();
 
     assert_eq!(progress.total.load(Ordering::Relaxed), 1);
     assert_eq!(launches.load(Ordering::Relaxed), 0, "a stopped pass starts no worker");
