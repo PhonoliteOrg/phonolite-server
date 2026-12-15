@@ -123,6 +123,7 @@ fn build_page_view(title: &str, content: &str, layout: PageLayout, nav_template:
         nav,
         footer: if layout.centered { footer.to_string() } else { String::new() },
         content: content.to_string(),
+        assets: super::web_assets::asset_version().to_string(),
     }
 }
 
@@ -136,6 +137,7 @@ fn render_view_template(template: String, view: &ConsoleView) -> String {
             ("nav", view.nav.clone()),
             ("footer", view.footer.clone()),
             ("content", view.content.clone()),
+            ("assets", escape_html(&view.assets)),
         ],
     )
 }
@@ -275,6 +277,16 @@ mod tests {
             assert!(!html.contains("console-loading"));
             assert!(!html.contains("{{"), "unresolved template token on {title}");
         }
+    }
+
+    #[test]
+    fn pages_name_the_build_of_their_styles_and_scripts() {
+        let version = super::super::web_assets::asset_version();
+        assert_eq!(version.len(), 16);
+        let html = render_page("Settings", PageLayout::standard());
+        assert!(html.contains(&format!("data-console-assets=\"{version}\"")));
+        assert!(html.contains(&format!("/assets/css/admin.css?v={version}")));
+        assert!(html.contains(&format!("/assets/js/app.js?v={version}")));
     }
 
     #[test]

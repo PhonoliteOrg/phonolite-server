@@ -816,12 +816,18 @@
   font-size: 13px;
 }
 
+/* Widths count characters plus the input's 40px padding; number inputs also keep room for the spinner. */
 .setting-control input.size-s {
-  width: 12ch;
+  width: calc(8ch + 72px);
 }
 
 .setting-control input.size-m {
-  width: 20ch;
+  width: calc(16ch + 56px);
+}
+
+/* The danger zone's actions line up as one column of equal buttons. */
+#danger-settings .setting-control .button {
+  min-width: 10.5em;
 }
 
 /* Reports, errors and staged files under a row span both columns. */

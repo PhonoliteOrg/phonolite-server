@@ -374,6 +374,25 @@ test("navigation preserves the view while loading and only the latest response m
   assert.equal(window.location.reloads, 0);
 });
 
+test("a view from updated server assets loads the page whole instead of mixing old styles with new markup", async () => {
+  const subject = harness();
+  const { router, requests, main, window, document } = subject;
+  document.documentElement.dataset.consoleAssets = "build-1";
+  const same = router.navigate("/users");
+  await settle();
+  requests[0].resolve(response({ ...view("users", "users"), assets: "build-1" }));
+  assert.equal(await same, true);
+  assert.equal(main.innerHTML, "users");
+
+  const updated = router.navigate("/settings?section=server#server");
+  await settle();
+  requests[1].resolve(response({ ...view("settings", "new settings"), assets: "build-2" }));
+  assert.equal(await updated, false);
+  assert.equal(main.innerHTML, "users");
+  assert.deepEqual(window.location.assignments, ["/settings?section=server#server"]);
+  assert.equal(subject.mounts.length, 2);
+});
+
 test("failed or malformed view responses preserve content, lifecycle, and history", async () => {
   const subject = harness();
   const { router, requests, main, history, window } = subject;

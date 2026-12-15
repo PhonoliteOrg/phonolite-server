@@ -16,6 +16,11 @@ function validView(view) {
   return view && ["title", "page", "page_class", "content", "nav", "footer"].every((key) => typeof view[key] === "string");
 }
 
+function staleAssets(view) {
+  const loaded = document.documentElement?.dataset?.consoleAssets;
+  return Boolean(loaded) && typeof view?.assets === "string" && view.assets !== loaded;
+}
+
 export function renderConsoleView(view) {
   const navigation = document.getElementById("console-navigation");
   // Keep the sidebar and its animation state across authenticated views. Only
@@ -165,6 +170,11 @@ export function setupConsoleNavigation({ mountPage = () => {}, renderView = rend
           continue;
         }
         if (!response.ok) throw new Error(data?.error || `Request failed (${response.status}).`);
+        if (staleAssets(data)) {
+          // The server was updated: load the page whole so its new styles and scripts come with it.
+          window.location.assign(`${url.pathname}${url.search}${url.hash}`);
+          return false;
+        }
         if (!(fragment ? fragment.isValid(data) : validView(data))) throw new Error("The server returned an unexpected view. Please try again.");
         view = data;
         break;

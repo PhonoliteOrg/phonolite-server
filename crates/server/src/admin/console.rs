@@ -19,6 +19,7 @@ pub(crate) struct ConsoleView {
     pub content: String,
     pub nav: String,
     pub footer: String,
+    pub assets: String,
 }
 
 #[derive(Clone)]
@@ -116,6 +117,7 @@ mod tests {
             content: "<p>Forbidden</p>".to_string(),
             nav: String::new(),
             footer: "<footer>Phonolite</footer>".to_string(),
+            assets: "build".to_string(),
         });
         response.extensions_mut().insert(ConsoleError("Forbidden".to_string()));
         let response = negotiate_response(response, true, false);
@@ -171,6 +173,7 @@ mod tests {
             content: "error page markup".to_string(),
             nav: String::new(),
             footer: String::new(),
+            assets: "build".to_string(),
         });
         let response = negotiate_response(response, true, true);
 

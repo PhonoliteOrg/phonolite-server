@@ -32,6 +32,11 @@ impl WebAssets {
     }
 }
 
+/// Changes whenever a bundled stylesheet, script, font or image changes.
+pub(super) fn asset_version() -> &'static str {
+    WEB_ASSET_VERSION
+}
+
 #[cfg(test)]
 pub(super) fn embedded_names() -> impl Iterator<Item = &'static str> {
     EMBEDDED_WEB_ASSETS.iter().map(|(name, _)| *name)

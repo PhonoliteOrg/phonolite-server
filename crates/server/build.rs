@@ -17,6 +17,7 @@ fn main() -> io::Result<()> {
     }
 
     assets.sort_by(|left, right| left.0.cmp(&right.0));
+    let version = static_asset_hash(&assets)?;
 
     let output = PathBuf::from(env::var_os("OUT_DIR").unwrap()).join("web_assets.rs");
     let mut output = File::create(output)?;
@@ -26,6 +27,7 @@ fn main() -> io::Result<()> {
     }
 
     writeln!(output, "];\n")?;
+    writeln!(output, "static WEB_ASSET_VERSION: &str = \"{version:016x}\";")?;
 
     Ok(())
 }
@@ -65,6 +67,25 @@ fn compile_windows_icon(manifest: &Path, web: &Path) -> io::Result<()> {
     println!("cargo:rustc-link-arg-bin=phonolite-server={}", compiled.display());
 
     Ok(())
+}
+
+// Open console tabs compare this with each page they fetch and reload when the stylesheets or scripts changed.
+fn static_asset_hash(assets: &[(String, PathBuf)]) -> io::Result<u64> {
+    // FNV-1a: stable across builds and platforms, unlike the standard library's hasher.
+    let mut hash = 0xcbf2_9ce4_8422_2325u64;
+    let mut add = |bytes: &[u8]| {
+        for byte in bytes {
+            hash = (hash ^ u64::from(*byte)).wrapping_mul(0x0100_0000_01b3);
+        }
+    };
+    for (name, path) in assets.iter().filter(|(name, _)| name.starts_with("static/")) {
+        add(name.as_bytes());
+        add(&[0]);
+        add(&fs::read(path)?);
+        add(&[0]);
+    }
+
+    Ok(hash)
 }
 
 fn collect_assets(web: &Path, directory: &Path, assets: &mut Vec<(String, PathBuf)>) -> io::Result<()> {
