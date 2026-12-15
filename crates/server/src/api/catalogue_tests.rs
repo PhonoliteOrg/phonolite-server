@@ -703,6 +703,14 @@ async fn admin_performance_requires_a_current_admin_cookie_and_supports_both_vie
         );
     }
 
+    // Requests only read history; the server's sampler collects it.
+    fixture.state.process_metrics.start_sampling(&fixture.state.shutdown);
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    while fixture.state.process_metrics.snapshot().history.is_empty() {
+        assert!(std::time::Instant::now() < deadline, "the first sample was not collected");
+        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+    }
+
     for token in [&owner_token, &admin_token] {
         let response = request(&fixture.state, "/performance/data", Some(token), false).await;
         assert_eq!(response.status(), StatusCode::OK);

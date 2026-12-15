@@ -1,6 +1,6 @@
 //! Cumulative CPU and current resident memory for explicitly registered
-//! internal workers. Sampling is on demand; completed jobs are retained in the
-//! CPU total even between console polls, while memory counts running workers.
+//! internal workers. Completed jobs are retained in the CPU total even when
+//! they start and finish between samples, while memory counts running workers.
 //! Unix reaping belongs here so an exited worker cannot disappear before its
 //! final rusage has been collected. Windows retains a duplicate process handle.
 

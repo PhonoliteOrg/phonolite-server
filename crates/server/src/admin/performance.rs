@@ -1,4 +1,4 @@
-//! On-demand server CPU and memory (both including workers) and live playback.
+//! Server CPU and memory (both including workers) and live playback.
 
 use axum::{
     extract::State,
@@ -10,7 +10,7 @@ use axum::{
 use super::presentation::{apply_template, html_error, load_template, render_admin_response, PageLayout};
 use super::{admin_user_from_headers, is_admin};
 use crate::http::{json_error_response, redirect_to};
-use crate::process_metrics::{CpuStatus, Snapshot};
+use crate::process_metrics::CpuStatus;
 use crate::state::AppState;
 
 fn authorize(state: &AppState, headers: &HeaderMap, json: bool) -> Result<(), Response> {
@@ -42,25 +42,12 @@ fn authorize(state: &AppState, headers: &HeaderMap, json: bool) -> Result<(), Re
     }
 }
 
-async fn snapshot(state: &AppState) -> Result<Snapshot, String> {
-    let metrics = state.process_metrics.clone();
-    // Native process queries and /proc reads stay off the async executor.
-    state
-        .shutdown
-        .spawn_blocking_named("process_metrics", move || metrics.snapshot())
-        .await
-        .map_err(|err| format!("performance measurements unavailable: {err}"))
-}
-
 pub async fn data(State(state): State<AppState>, headers: HeaderMap) -> Response {
     if let Err(response) = authorize(&state, &headers, true) {
         return response;
     }
 
-    match snapshot(&state).await {
-        Ok(snapshot) => Json(snapshot).into_response(),
-        Err(message) => json_error_response(StatusCode::SERVICE_UNAVAILABLE, message),
-    }
+    Json(state.process_metrics.snapshot()).into_response()
 }
 
 pub async fn page(State(state): State<AppState>, headers: HeaderMap) -> Response {
@@ -73,11 +60,7 @@ pub async fn page(State(state): State<AppState>, headers: HeaderMap) -> Response
         Err(err) => return html_error(&state, StatusCode::INTERNAL_SERVER_ERROR, err),
     };
 
-    let snapshot = match snapshot(&state).await {
-        Ok(snapshot) => snapshot,
-        Err(message) => return html_error(&state, StatusCode::SERVICE_UNAVAILABLE, message),
-    };
-
+    let snapshot = state.process_metrics.snapshot();
     let current = snapshot.history.last();
     let cpu_percent = current.and_then(|sample| sample.cpu_percent);
     let cpu_status = current.map_or(CpuStatus::Unavailable, |sample| sample.cpu_status);

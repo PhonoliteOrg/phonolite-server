@@ -1,5 +1,6 @@
-//! Bounded, on-demand telemetry. CPU and memory include the main process and
-//! registered internal workers. No sampling task is created. CPU is expressed
+//! Bounded telemetry. CPU and memory include the main process and registered
+//! internal workers. One background task samples every two seconds from
+//! startup, so history does not depend on anyone viewing it. CPU is expressed
 //! as 100% per logical core.
 
 #[path = "process_metrics/worker_usage.rs"]
@@ -13,6 +14,7 @@ use parking_lot::Mutex;
 use serde::Serialize;
 
 use crate::network_metrics::{NetworkMetrics, TrafficTotals};
+use crate::shutdown::Shutdown;
 
 const SAMPLE_INTERVAL: Duration = Duration::from_secs(2);
 const MAX_CPU_INTERVAL: Duration = Duration::from_secs(6);
@@ -63,7 +65,6 @@ pub enum CpuStatus {
 struct Sampler {
     started: Instant,
     logical_cpus: usize,
-    last_sample_at: Option<Instant>,
     previous_cpu: Option<(Instant, Duration)>,
     network: NetworkMetrics,
     previous_traffic: Option<(Instant, TrafficTotals)>,
@@ -89,7 +90,6 @@ impl ProcessMetrics {
             inner: Arc::new(Mutex::new(Sampler {
                 started: Instant::now(),
                 logical_cpus: logical_cpus(),
-                last_sample_at: None,
                 previous_cpu: None,
                 network: network.clone(),
                 previous_traffic: None,
@@ -103,22 +103,43 @@ impl ProcessMetrics {
         self.network.clone()
     }
 
-    /// All viewers share the same sample; requests inside two seconds only
-    /// copy the bounded history. A missing native measurement stays null.
-    pub fn snapshot(&self) -> Snapshot {
-        let mut sampler = self.inner.lock();
+    /// Start the only sampler. Call once, after startup; it stops when the
+    /// server shuts down.
+    pub fn start_sampling(&self, shutdown: &Shutdown) {
+        let metrics = self.clone();
+        let blocking = shutdown.clone();
+        shutdown.spawn_named("process metrics sampler", async move {
+            let mut tick = tokio::time::interval(SAMPLE_INTERVAL);
+            // A late sample is followed by a full interval rather than a burst.
+            tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+            loop {
+                tick.tick().await;
+                let metrics = metrics.clone();
+                // Native process queries and /proc reads stay off the async executor.
+                let _ = blocking.spawn_blocking_named("process metrics sample", move || metrics.sample()).await;
+            }
+        });
+    }
+
+    fn sample(&self) {
         let now = Instant::now();
         let timestamp_ms = SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .unwrap_or_default()
             .as_millis()
             .min(u64::MAX as u128) as u64;
-        sampler.refresh(now, timestamp_ms, read_process);
+        self.inner.lock().refresh(now, timestamp_ms, read_process);
+    }
+
+    /// Copies the bounded history without measuring. A missing native
+    /// measurement stays null.
+    pub fn snapshot(&self) -> Snapshot {
+        let sampler = self.inner.lock();
         let totals = self.network.totals();
 
         Snapshot {
             pid: std::process::id(),
-            uptime_secs: now.saturating_duration_since(sampler.started).as_secs(),
+            uptime_secs: sampler.started.elapsed().as_secs(),
             logical_cpus: sampler.logical_cpus,
             interval_ms: SAMPLE_INTERVAL.as_millis() as u64,
             active_streams: self.network.playing_devices(),
@@ -131,10 +152,6 @@ impl ProcessMetrics {
 
 impl Sampler {
     fn refresh(&mut self, now: Instant, timestamp_ms: u64, read: impl FnOnce() -> Reading) {
-        if self.last_sample_at.is_some_and(|at| now.saturating_duration_since(at) < SAMPLE_INTERVAL) {
-            return;
-        }
-
         let reading = read();
         let traffic = self.network.totals();
         let rates = self.previous_traffic.and_then(|(at, previous)| {
@@ -167,10 +184,10 @@ impl Sampler {
         };
         // A failed read breaks the CPU baseline so the next successful sample
         // does not misleadingly average over the period without measurements.
-        // Resumed polling and reset counters also start a fresh baseline;
-        // successful reads waiting for the next interval remain measuring.
+        // A sample delayed past six seconds (such as after host sleep) and
+        // reset counters also start a fresh baseline; successful reads waiting
+        // for the next interval remain measuring.
         self.previous_cpu = reading.cpu_time.map(|cpu_time| (now, cpu_time));
-        self.last_sample_at = Some(now);
         while self
             .history
             .front()
@@ -372,7 +389,6 @@ mod tests {
         Sampler {
             started,
             logical_cpus: 4,
-            last_sample_at: None,
             previous_cpu: None,
             network: NetworkMetrics::default(),
             previous_traffic: None,
@@ -396,14 +412,12 @@ mod tests {
     }
 
     #[test]
-    fn polling_shares_cached_samples_and_failures_reset_the_cpu_baseline() {
+    fn failures_reset_the_cpu_baseline() {
         let start = Instant::now();
         let mut sampler = sampler(start);
         sampler.refresh(start, 0, || reading(1_000));
         assert_eq!(sampler.history.back().unwrap().1.cpu_percent, None);
         assert_eq!(sampler.history.back().unwrap().1.cpu_status, CpuStatus::Measuring);
-        sampler.refresh(start + Duration::from_secs(1), 1_000, || panic!("cached requests must not measure again"));
-        assert_eq!(sampler.history.len(), 1);
         sampler.refresh(start + SAMPLE_INTERVAL, 2_000, || reading(2_000));
         assert_eq!(sampler.history.back().unwrap().1.cpu_percent, Some(50.0));
         assert_eq!(sampler.history.back().unwrap().1.cpu_status, CpuStatus::Available);
@@ -475,7 +489,7 @@ mod tests {
     }
 
     #[test]
-    fn resumed_polling_collects_a_fresh_cpu_interval_after_a_gap() {
+    fn delayed_sample_collects_a_fresh_cpu_interval_after_a_gap() {
         let start = Instant::now();
         let mut sampler = sampler(start);
         sampler.refresh(start, 0, || reading(1_000));
@@ -508,9 +522,6 @@ mod tests {
         assert_eq!(sample.received_bytes_per_sec, Some(512.0));
         assert_eq!(sample.active_streams, 1);
         sampler.network.record_sent(2048);
-        sampler.refresh(start + Duration::from_secs(3), 3000, || {
-            panic!("cached observations must not advance the traffic baseline")
-        });
         sampler.refresh(start + Duration::from_secs(4), 4000, || reading(0));
         assert_eq!(sampler.history.back().unwrap().1.sent_bytes_per_sec, Some(1024.0));
         assert_eq!(sampler.history.back().unwrap().1.received_bytes_per_sec, Some(0.0));
@@ -523,6 +534,40 @@ mod tests {
         assert_eq!(sampler.history.back().unwrap().1.active_streams, 0);
         sampler.refresh(start + Duration::from_secs(22), 22000, || reading(0));
         assert_eq!(sampler.history.back().unwrap().1.received_bytes_per_sec, Some(0.0));
+    }
+
+    #[test]
+    fn every_sampler_tick_records_a_sample_even_when_slightly_early() {
+        // Timer and blocking-pool jitter can place a tick just under two
+        // seconds after the previous one; skipping it would leave a gap.
+        let start = Instant::now();
+        let mut sampler = sampler(start);
+        sampler.refresh(start, 0, || reading(1_000));
+        sampler.refresh(start + Duration::from_millis(1_990), 1_990, || reading(1_995));
+        assert_eq!(sampler.history.len(), 2);
+        assert_eq!(sampler.history.back().unwrap().1.cpu_status, CpuStatus::Available);
+    }
+
+    #[tokio::test]
+    async fn sampler_task_collects_without_viewers_and_stops_at_shutdown() {
+        let shutdown = Shutdown::new();
+        let metrics = ProcessMetrics::new();
+        metrics.start_sampling(&shutdown);
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while metrics.snapshot().history.is_empty() {
+            assert!(Instant::now() < deadline, "the first sample was not collected");
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+
+        assert!(shutdown.drain(Duration::from_secs(10)).await);
+        assert!(shutdown.pending_jobs().is_empty());
+    }
+
+    #[test]
+    fn snapshots_copy_history_without_measuring() {
+        let metrics = ProcessMetrics::new();
+        assert!(metrics.snapshot().history.is_empty());
+        assert!(metrics.snapshot().history.is_empty());
     }
 
     #[test]

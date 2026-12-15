@@ -316,6 +316,7 @@ async fn run(shutdown: shutdown::Shutdown) -> Result<(), Box<dyn std::error::Err
         vibe_sessions: Default::default(),
         startup: Arc::new(config::StartupSettings::of(&config)),
     };
+    state.process_metrics.start_sampling(&shutdown);
     let result = async {
         let roots = resolve_music_roots(&state.config_path, &config.music_roots);
         if roots.is_empty() {
