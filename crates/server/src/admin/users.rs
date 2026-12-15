@@ -99,7 +99,6 @@ pub async fn admin_create_user(State(state): State<AppState>, headers: HeaderMap
                 let status = match err {
                     auth::AuthError::UserExists => StatusCode::CONFLICT,
                     auth::AuthError::InvalidUsername | auth::AuthError::InvalidPassword => StatusCode::BAD_REQUEST,
-                    auth::AuthError::SuperAdminProtected => StatusCode::FORBIDDEN,
                     _ => StatusCode::INTERNAL_SERVER_ERROR,
                 };
                 json_error_response(status, message)
@@ -222,7 +221,6 @@ pub async fn admin_delete_user(State(state): State<AppState>, headers: HeaderMap
         Err(err) => {
             if wants_json(&headers) {
                 let status = match err {
-                    auth::AuthError::SuperAdminProtected => StatusCode::FORBIDDEN,
                     auth::AuthError::LastAdmin => StatusCode::CONFLICT,
                     auth::AuthError::UserNotFound => StatusCode::NOT_FOUND,
                     _ => StatusCode::BAD_REQUEST,
@@ -356,7 +354,6 @@ pub async fn admin_update_user(
                 let status = match err {
                     auth::AuthError::UserExists => StatusCode::CONFLICT,
                     auth::AuthError::InvalidUsername | auth::AuthError::InvalidPassword => StatusCode::BAD_REQUEST,
-                    auth::AuthError::SuperAdminProtected => StatusCode::FORBIDDEN,
                     auth::AuthError::UserNotFound => StatusCode::NOT_FOUND,
                     _ => StatusCode::INTERNAL_SERVER_ERROR,
                 };
@@ -417,7 +414,6 @@ pub async fn admin_bulk_delete(State(state): State<AppState>, headers: HeaderMap
     if let Err(err) = result {
         if wants_json(&headers) {
             let status = match err {
-                auth::AuthError::SuperAdminProtected => StatusCode::FORBIDDEN,
                 auth::AuthError::LastAdmin => StatusCode::CONFLICT,
                 auth::AuthError::UserNotFound => StatusCode::NOT_FOUND,
                 _ => StatusCode::BAD_REQUEST,

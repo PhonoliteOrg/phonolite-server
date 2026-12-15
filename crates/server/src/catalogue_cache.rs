@@ -78,6 +78,7 @@ impl CatalogueCache {
         }
     }
 
+    #[cfg(test)]
     pub fn retained(&self) -> (usize, usize) {
         let state = self.state.lock();
         (state.bytes, state.entries.len())

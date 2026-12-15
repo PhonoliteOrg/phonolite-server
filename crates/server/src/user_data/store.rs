@@ -373,6 +373,7 @@ impl UserDataStore {
         Ok(playlist)
     }
 
+    #[cfg(test)]
     pub fn update_playlist(
         &self,
         user_id: &str,
@@ -825,6 +826,7 @@ impl UserDataStore {
     }
 }
 
+#[cfg(test)]
 pub fn open_or_create_db(path: &Path) -> Result<Database, UserDataError> {
     open_or_create_db_with_cache(path, 8 * 1024 * 1024)
 }

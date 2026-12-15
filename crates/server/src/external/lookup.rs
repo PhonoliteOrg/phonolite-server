@@ -50,6 +50,7 @@ pub fn provider_from_str(value: &str) -> Option<Provider> {
     }
 }
 
+#[cfg(test)]
 pub async fn fetch_artist(client: &Client, config: &ExternalConfig, artist_name: &str) -> Result<Option<ExternalMetadata>, String> {
     fetch_artist_with_policy(client, config, artist_name, None).await
 }
@@ -108,17 +109,7 @@ pub async fn fetch_artist_with_policy(
 
 #[cfg(test)]
 async fn fetch_album(client: &Client, config: &ExternalConfig, artist_name: &str, album_title: &str) -> Result<Option<ExternalMetadata>, String> {
-    fetch_album_with_identity(client, config, artist_name, album_title, None).await
-}
-
-pub async fn fetch_album_with_identity(
-    client: &Client,
-    config: &ExternalConfig,
-    artist_name: &str,
-    album_title: &str,
-    identity: Option<&AlbumSourceIdentity>,
-) -> Result<Option<ExternalMetadata>, String> {
-    fetch_album_with_policy(client, config, artist_name, album_title, identity, None).await
+    fetch_album_with_policy(client, config, artist_name, album_title, None, None).await
 }
 
 pub async fn fetch_album_with_policy(

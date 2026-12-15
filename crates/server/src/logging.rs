@@ -49,10 +49,6 @@ impl LogControl {
         }
     }
 
-    pub fn debug_enabled(&self) -> bool {
-        self.debug_enabled.load(Ordering::Relaxed)
-    }
-
     pub fn set_debug_enabled(&self, enabled: bool) -> Result<(), String> {
         self.debug_enabled.store(enabled, Ordering::Relaxed);
         (self.reload)(make_filter(enabled))

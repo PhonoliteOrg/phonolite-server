@@ -2,7 +2,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::{Duration, SystemTime};
 
-use common::{Album, Artist};
+use common::Artist;
 use library::{Library, LibraryRoot, LibraryStats, ScanProgress};
 use tracing::{info, warn};
 
@@ -635,55 +635,6 @@ pub fn schedule_artist_enrichment(state: &AppState, library: &Library, artist: &
         state,
         MetadataRequest {
             artists: Selection::ids([artist.id.clone()]),
-            interactive: true,
-            ..MetadataRequest::default()
-        },
-    );
-}
-
-pub fn schedule_album_enrichment(state: &AppState, library: &Library, album: &Album, _artist_name: &str) {
-    if state.shutdown.is_cancelled() || !needs_album_enrichment(album) {
-        tracing::debug!(target: "metadata_external", event = "metadata_lookup_schedule_skipped",
-            kind = "album", id = %album.id,
-            reason = if state.shutdown.is_cancelled() { "shutdown" } else { "already_enriched" },
-            "Interactive album metadata lookup skipped");
-        return;
-    }
-
-    let Some(config) = external_config(state) else {
-        tracing::debug!(target: "metadata_external", event = "metadata_lookup_schedule_skipped",
-            kind = "album", id = %album.id, reason = "no_enabled_configured_sources",
-            "Interactive album metadata lookup skipped");
-        return;
-    };
-
-    let tracks = match library.get_album_tracks(&album.id) {
-        Ok(tracks) => tracks,
-        Err(err) => {
-            warn!(target: "metadata_external", event = "metadata_lookup_schedule_failed",
-                kind = "album", id = %album.id, reason = "album_tracks_unavailable", error = %err,
-                "Cannot schedule interactive album metadata lookup");
-            return;
-        }
-    };
-    let fingerprint = match identity_source_fingerprint(library, album, &tracks) {
-        Ok(fingerprint) => fingerprint,
-        Err(err) => {
-            warn!(target: "metadata_external", event = "metadata_lookup_schedule_failed",
-                kind = "album", id = %album.id, reason = "identity_fingerprint_unavailable", error = %err,
-                "Cannot schedule interactive album metadata lookup");
-            return;
-        }
-    };
-    let policy = Lookup::new(library, "album", &album.id, &fingerprint, external_min_interval(state), false);
-    if policy.select(&config, missing_album_fields(album)).sources.is_empty() {
-        return;
-    }
-
-    submit_metadata(
-        state,
-        MetadataRequest {
-            albums: Selection::ids([album.id.clone()]),
             interactive: true,
             ..MetadataRequest::default()
         },

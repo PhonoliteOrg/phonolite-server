@@ -85,6 +85,7 @@ impl DownloadJobStore {
         write_txn.commit().map_err(|err| err.to_string())
     }
 
+    #[cfg(test)]
     pub fn create_record(
         &self,
         user_id: String,
@@ -163,6 +164,7 @@ impl DownloadJobStore {
         self.get_job(&job_id)
     }
 
+    #[cfg(test)]
     pub fn get_by_scope(&self, user_id: &str, client_id: &str, scope: &DownloadJobScope) -> Result<Option<DownloadJob>, String> {
         self.get_by_scope_profile(user_id, client_id, scope, DownloadProfile::Original)
     }

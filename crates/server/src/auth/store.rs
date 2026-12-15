@@ -74,7 +74,6 @@ pub enum AuthError {
     TokenExpired,
     UserExists,
     DbError(String),
-    SuperAdminProtected,
     LastAdmin,
     InvalidUsername,
     IncompatibleSchema,

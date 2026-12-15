@@ -4,7 +4,6 @@ mod catalog;
 mod preservation;
 mod scan;
 
-pub(super) use scan::{
-    needs_catalog_recovery, scan, scan_detailed, scan_lock, scan_locked, DISPLAY_CREDIT_RESOLUTIONS_DIRTY,
-    LOCAL_ALBUMS, SCAN_LOCK,
-};
+#[cfg(test)]
+pub(super) use scan::SCAN_LOCK;
+pub(super) use scan::{needs_catalog_recovery, scan, scan_detailed, scan_lock, scan_locked, DISPLAY_CREDIT_RESOLUTIONS_DIRTY, LOCAL_ALBUMS};

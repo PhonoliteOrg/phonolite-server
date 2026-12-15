@@ -60,6 +60,7 @@ impl NetworkMetrics {
 
     /// Open transfer bodies/ranges, retained for transport lifecycle checks.
     /// The performance API's active_streams field uses playing_devices instead.
+    #[cfg(test)]
     pub fn active_streams(&self) -> u64 {
         self.inner.active_streams.load(Ordering::Relaxed)
     }

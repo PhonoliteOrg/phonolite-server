@@ -161,13 +161,6 @@ pub struct CreatePlaylistRequest {
     pub description: Option<String>,
 }
 
-#[derive(Debug, Deserialize)]
-pub struct UpdatePlaylistRequest {
-    pub name: Option<String>,
-    pub track_ids: Option<Vec<String>>,
-    pub description: Option<String>,
-}
-
 #[derive(Clone)]
 pub struct AuthContext {
     pub user: AuthUser,

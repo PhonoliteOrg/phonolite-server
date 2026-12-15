@@ -6,4 +6,4 @@
 mod request;
 mod store;
 
-pub use store::{ShuffleDeckSnapshot, ShufflePageIds, ShuffleSessionError, ShuffleSessionRequest, ShuffleSessionStore};
+pub use store::{ShufflePageIds, ShuffleSessionError, ShuffleSessionRequest, ShuffleSessionStore};

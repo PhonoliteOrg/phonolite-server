@@ -21,7 +21,9 @@ mod spectrogram;
 mod tests;
 mod weights;
 
-pub(crate) use embedding::{embed_file, offline_model, TrackEmbedding, MODEL};
+#[cfg(test)]
+pub(crate) use embedding::MODEL;
+pub(crate) use embedding::{embed_file, offline_model, TrackEmbedding};
 pub(crate) use indexer::{scan_finished, ProgressView, VibeIndexer, VibeStatus};
 pub(crate) use pass::PassKind;
 pub(crate) use sessions::{Owner, Picks, Report, VibeSessionError, VibeSessions};

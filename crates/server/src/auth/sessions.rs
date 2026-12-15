@@ -1,7 +1,6 @@
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use redb::{ReadableTable, StorageError, TableHandle};
-use serde::{Deserialize, Serialize};
+use redb::{ReadableTable, StorageError};
 use sha2::{Digest, Sha256};
 
 use super::store::{
@@ -11,10 +10,12 @@ use super::store::{
 use super::{AuthError, AuthStore, AuthUser, SessionToken, UserLogin};
 
 impl AuthStore {
+    #[cfg(test)]
     pub fn create_session(&self, user_id: &str) -> Result<SessionToken, AuthError> {
         self.create_session_with_device(user_id, "Unknown device")
     }
 
+    #[cfg(test)]
     pub fn create_session_with_device(&self, user_id: &str, device: &str) -> Result<SessionToken, AuthError> {
         self.create_session_inner(user_id, None, Some(device))
     }
@@ -22,10 +23,6 @@ impl AuthStore {
     /// Console authentication does not update the client's login/device history.
     pub fn create_console_session(&self, user_id: &str) -> Result<SessionToken, AuthError> {
         self.create_session_inner(user_id, None, None)
-    }
-
-    pub fn create_bound_session(&self, user_id: &str, record_hash: &[u8]) -> Result<SessionToken, AuthError> {
-        self.create_bound_session_with_device(user_id, record_hash, "Unknown device")
     }
 
     pub fn create_bound_session_with_device(&self, user_id: &str, record_hash: &[u8], device: &str) -> Result<SessionToken, AuthError> {

@@ -29,8 +29,6 @@ fn logging_and_activity_source_define_expected_logs_and_views() {
             "\"debug\" => LOG_DEBUG_FILE,",
             "info!(target: \"activity\", \"{}\", message);",
             "self.add_event(\"ACTIVITY\", message)",
-            "pub fn clear_events(&self)",
-            "write_txn.delete_table(ACTIVITY_TABLE)",
             ".open_table(ACTIVITY_TABLE)",
         ],
     );

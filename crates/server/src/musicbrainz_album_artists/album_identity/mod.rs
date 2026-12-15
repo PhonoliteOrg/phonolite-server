@@ -4,5 +4,4 @@
 mod identity;
 mod programme;
 
-pub(super) use identity::cached_json;
-pub use identity::{identity_source_fingerprint, AlbumIdentityEvidence, AlbumIdentityOutcome, VerifiedAlbumIdentity};
+pub use identity::{identity_source_fingerprint, AlbumIdentityEvidence, AlbumIdentityOutcome};

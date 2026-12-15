@@ -10,7 +10,6 @@ use thiserror::Error;
 use tokio::sync::{mpsc, oneshot, Semaphore};
 use tokio_util::sync::CancellationToken;
 
-use super::*;
 use crate::shutdown::Shutdown;
 
 pub(in super::super) const MAX_SOURCE_RANGE_BYTES: u32 = 256 * 1024;

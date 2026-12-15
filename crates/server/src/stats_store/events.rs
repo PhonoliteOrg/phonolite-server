@@ -559,6 +559,7 @@ impl StatsStore {
         Ok(page)
     }
 
+    #[cfg(test)]
     pub(super) fn get_ledger_period(&self, user_id: &str, year: i32, month: Option<u8>) -> Result<Option<UserPeriodStats>, StatsError> {
         let txn = self.db.begin_read()?;
         let table = txn.open_table(PERIODS)?;
@@ -658,6 +659,7 @@ impl StatsStore {
         Ok(())
     }
 
+    #[cfg(test)]
     pub fn genre_metadata(&self, user_id: &str) -> Result<HashMap<String, Vec<String>>, StatsError> {
         let txn = self.db.begin_read()?;
         let table = txn.open_table(GENRE_METADATA)?;

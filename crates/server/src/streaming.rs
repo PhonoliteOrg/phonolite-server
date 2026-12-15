@@ -128,23 +128,6 @@ pub fn transcode_quality_label(quality: TranscodeQuality) -> &'static str {
     }
 }
 
-pub fn target_bitrate_kbps(mode: TranscodeMode, quality: TranscodeQuality, fixed_kbps: Option<u32>) -> Option<u32> {
-    let bitrate_bps = match mode {
-        TranscodeMode::Fixed => fixed_kbps.map(|v| v.saturating_mul(1000)).unwrap_or_else(|| quality_bitrate_bps(quality)),
-        TranscodeMode::Auto => quality_bitrate_bps(quality),
-    };
-
-    Some(bitrate_bps / 1000)
-}
-
-fn quality_bitrate_bps(quality: TranscodeQuality) -> u32 {
-    match quality {
-        TranscodeQuality::High => 160_000,
-        TranscodeQuality::Medium => 96_000,
-        TranscodeQuality::Low => 48_000,
-    }
-}
-
 pub fn build_raw_opus_meta(library: &Library, track: &Track) -> RawOpusMeta {
     let artist_name = library
         .get_artist(&track.artist_id)
