@@ -470,10 +470,43 @@ fn live_usage(pid: libc::pid_t) -> Option<(Duration, Option<u64>)> {
             return None;
         }
 
-        let cpu = Duration::from_nanos(usage.ri_user_time.checked_add(usage.ri_system_time)?);
+        let cpu = mach_time(usage.ri_user_time.checked_add(usage.ri_system_time)?)?;
 
         Some((cpu, Some(usage.ri_resident_size)))
     }
+}
+
+/// proc_pid_rusage reports CPU time in Mach absolute-time ticks. They are
+/// nanoseconds on Intel Macs but about 41.7 ns each on Apple silicon.
+#[cfg(target_os = "macos")]
+fn mach_time(ticks: u64) -> Option<Duration> {
+    static TIMEBASE: OnceLock<Option<(u32, u32)>> = OnceLock::new();
+    let (numerator, denominator) = (*TIMEBASE.get_or_init(timebase))?;
+
+    ticks_to_duration(ticks, numerator, denominator)
+}
+
+/// libc deprecates its Mach bindings in favour of the mach2 crate; the
+/// timebase call is stable, so it is used here as task_info is.
+#[cfg(target_os = "macos")]
+#[allow(deprecated)]
+fn timebase() -> Option<(u32, u32)> {
+    // The output pointer refers to an initialized local struct of the expected type.
+    unsafe {
+        let mut info: libc::mach_timebase_info = std::mem::zeroed();
+        (libc::mach_timebase_info(&mut info) == libc::KERN_SUCCESS).then_some((info.numer, info.denom))
+    }
+}
+
+#[cfg(any(target_os = "macos", test))]
+fn ticks_to_duration(ticks: u64, numerator: u32, denominator: u32) -> Option<Duration> {
+    if numerator == 0 || denominator == 0 {
+        return None;
+    }
+
+    let nanos = u128::from(ticks) * u128::from(numerator) / u128::from(denominator);
+
+    Some(Duration::from_nanos(u64::try_from(nanos).ok()?))
 }
 
 #[cfg(all(unix, not(any(target_os = "linux", target_os = "macos"))))]
@@ -594,6 +627,16 @@ mod tests {
         let totals = ledger.sample(read);
         assert_eq!(totals.memory, None);
         assert_eq!(totals.cpu, Some(Duration::from_millis(40)));
+    }
+
+    #[test]
+    fn mach_ticks_use_the_timebase_on_apple_silicon_and_intel() {
+        // Apple silicon's timebase is 125/3: 24 million ticks are one second.
+        assert_eq!(ticks_to_duration(24_000_000, 125, 3), Some(Duration::from_secs(1)));
+        assert_eq!(ticks_to_duration(1_500, 1, 1), Some(Duration::from_nanos(1_500)));
+        assert_eq!(ticks_to_duration(u64::MAX, 125, 3), None);
+        assert_eq!(ticks_to_duration(1, 0, 1), None);
+        assert_eq!(ticks_to_duration(1, 1, 0), None);
     }
 
     #[test]
