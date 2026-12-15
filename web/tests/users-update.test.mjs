@@ -103,11 +103,11 @@ function harness() {
   const scroll = new Element(); scroll.className = "table-scroll";
   scroll.scrollTop = 145; scroll.scrollLeft = 24;
   scroll.append(rows); card.append(scroll);
-  const bulk = new Element(); bulk.className = "hidden";
-  const count = new Element();
   const message = new Element();
   const toggle = new Element("button");
-  const bulkDelete = new Element("button");
+  const add = new Element("button");
+  const cancel = new Element("button"); cancel.hidden = true;
+  const bulkDelete = new Element("button"); bulkDelete.hidden = true;
   const confirm = new Element("button");
   const confirmSessions = new Element("button");
   const sessionsMessage = new Element();
@@ -123,13 +123,13 @@ function harness() {
   const addForm = form(); const editForm = form();
   const addError = new Element(); const editError = new Element(); const deleteError = new Element();
   const nodes = {
-    "users-card": card, "user-rows": rows, "toggle-edit": toggle, "bulk-bar": bulk,
-    "bulk-count": count, "bulk-delete": bulkDelete, "users-inline-message": message,
+    "users-card": card, "user-rows": rows, "toggle-edit": toggle, "open-add": add,
+    "cancel-edit": cancel, "bulk-delete": bulkDelete, "users-inline-message": message,
     "form-add-user": addForm, "form-edit-user": editForm, "confirm-delete": confirm,
     "confirm-sessions": confirmSessions, "sessions-message": sessionsMessage, "sessions-error": sessionsError,
     "delete-message": new Element(), "add-user-error": addError, "edit-user-error": editError, "delete-user-error": deleteError,
   };
-  const body = new Element("body"); body.append(card, toggle, bulk, count, message, addForm, editForm, addError, editError, deleteError);
+  const body = new Element("body"); body.append(card, toggle, add, cancel, bulkDelete, message, addForm, editForm, addError, editError, deleteError);
   const requests = [];
   const timers = new Map();
   let timerId = 0;
@@ -148,7 +148,7 @@ function harness() {
   rows.innerHTML = rowHtml("one", "Alice") + rowHtml("two", "Bob") + rowHtml("admin", "Administrator", "superadmin", true);
   const dispose = setupUsers(); cleanups.push(dispose);
   return {
-    card, rows, scroll, toggle, bulk, count, message, addForm, editForm, requests, confirm, confirmSessions, sessionsMessage, sessionsError, bulkDelete, editError, dispose, timers,
+    card, rows, scroll, toggle, add, cancel, message, addForm, editForm, requests, confirm, confirmSessions, sessionsMessage, sessionsError, bulkDelete, editError, dispose, timers,
     poll() { const [id, callback] = timers.entries().next().value; timers.delete(id); callback(); },
     submit(target = editForm) { target.emit("submit", { preventDefault() {}, submitter: target.querySelector("button[type=submit]") }); },
     select(...ids) { rows.children.forEach((row) => { row.querySelector(".row-select").checked = ids.includes(row.dataset.userId); }); card.emit("change", { target: rows.children[0].querySelector(".row-select") }); },
@@ -167,21 +167,20 @@ test("account edits update changed rows and retain edit mode, selections, scroll
   assert.notEqual(subject.rows.children[1], oldRows[0]);
   assert.equal(subject.rows.children[1].dataset.role, "admin");
   assert.equal(subject.card.classList.contains("editing"), true);
-  assert.equal(subject.toggle.getAttribute("aria-pressed"), "true");
-  assert.equal(subject.toggle.getAttribute("aria-label"), "Exit edit mode");
-  assert.equal(subject.toggle.getAttribute("title"), "Exit edit mode");
-  assert.equal(subject.toggle.textContent, "", "toggling edit mode keeps the control icon-only");
-  assert.equal(subject.count.textContent, "2 selected");
+  assert.deepEqual([subject.toggle.hidden, subject.add.hidden], [true, true], "selection mode hides Select and Add");
+  assert.deepEqual([subject.cancel.hidden, subject.bulkDelete.hidden], [false, false], "Cancel and Delete take their place");
+  assert.equal(subject.bulkDelete.disabled, false);
   assert.equal(subject.rows.children[2].querySelector(".row-select").disabled, true);
   assert.equal(subject.scroll.scrollTop, 145);
   assert.equal(subject.scroll.scrollLeft, 24);
   assert.equal(subject.message.textContent, "Users updated.");
   assert.equal(subject.editForm.querySelector("button[type=submit]").disabled, false);
-  subject.toggle.emit("click");
-  assert.equal(subject.toggle.getAttribute("aria-pressed"), "false");
-  assert.equal(subject.toggle.getAttribute("aria-label"), "Edit mode");
-  assert.equal(subject.toggle.getAttribute("title"), "Edit mode");
-  assert.equal(subject.toggle.textContent, "");
+  subject.cancel.emit("click");
+  assert.equal(subject.card.classList.contains("editing"), false);
+  assert.deepEqual([subject.toggle.hidden, subject.add.hidden, subject.cancel.hidden, subject.bulkDelete.hidden], [false, false, true, true]);
+  assert.equal(document.activeElement, subject.toggle, "focus returns to the Select button");
+  assert.equal(subject.rows.children.some((row) => row.querySelector(".row-select").checked), false, "Cancel clears the selection");
+  assert.equal(subject.bulkDelete.disabled, true);
 });
 
 test("bulk deletion removes deleted accounts while retaining selections made during the request", async () => {
@@ -195,7 +194,7 @@ test("bulk deletion removes deleted accounts while retaining selections made dur
   subject.requests[0].resolve(response({ html: rowHtml("three", "Charlie") + rowHtml("admin", "Administrator", "superadmin", true) }));
   await settle();
   assert.deepEqual(subject.rows.children.map((row) => row.dataset.userId), ["three", "admin"]);
-  assert.equal(subject.count.textContent, "1 selected");
+  assert.equal(subject.bulkDelete.disabled, false);
   assert.equal(subject.rows.children[0].querySelector(".row-select").checked, true);
   assert.equal(subject.card.classList.contains("editing"), true);
 });

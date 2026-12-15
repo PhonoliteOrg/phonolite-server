@@ -48,13 +48,17 @@
   width: 24px;
   height: 24px;
   flex-shrink: 0;
-  color: var(--accent);
+  color: var(--ink);
 }
 
 .server-actions-card .server-actions-description {
   margin-top: -8px;
   font-size: 12px;
   line-height: 1.65;
+}
+
+.server-actions-card .modal-close {
+  color: var(--ink);
 }
 
 .server-actions-card .modal-close:is(:hover, :focus-visible) {
@@ -115,10 +119,16 @@
   background: transparent;
 }
 
+/* Icons stay white at rest, including Shut down; hover and focus colour the whole row. */
 .server-action > svg {
   width: 20px;
   height: 20px;
   flex-shrink: 0;
+  color: var(--ink);
+}
+
+.server-actions-card .server-action:not(:disabled):is(:hover, :focus-visible) > svg {
+  color: inherit;
 }
 
 .server-action-copy {
@@ -1178,14 +1188,9 @@ body[data-page="users"] .content .icon-button svg {
   color: var(--muted);
 }
 
-#open-add,
-#toggle-edit:hover,
-#toggle-edit[aria-pressed="true"] {
+#open-add:hover,
+#toggle-edit:hover {
   color: var(--accent);
-}
-
-#open-add:hover {
-  color: var(--accent-hover);
 }
 
 #users-card .row-select {
@@ -1220,17 +1225,16 @@ body[data-page="users"] .content .icon-button svg {
   background: transparent;
 }
 
-.user-actions .icon-button + .icon-button {
-  margin-left: 6px;
+.user-actions .icon-button:not(.danger) {
+  color: var(--muted);
 }
 
-.bulk-bar {
-  padding: 12px 16px;
-  border: 1px solid var(--accent-border);
-  border-radius: var(--radius-sm);
-  background: var(--accent-soft);
-  color: var(--accent);
-  font-size: 12px;
+.user-actions .icon-button:not(.danger):not(:disabled):hover {
+  color: var(--ink);
+}
+
+.user-actions .icon-button + .icon-button {
+  margin-left: 6px;
 }
 
 /* Logs keep semantic colors separate from the gold action accent. */

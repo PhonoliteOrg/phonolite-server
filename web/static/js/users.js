@@ -91,8 +91,7 @@ export function setupUsers() {
   const modalDelete = document.getElementById("modal-delete");
   const addButton = document.getElementById("open-add");
   const editToggle = document.getElementById("toggle-edit");
-  const bulkBar = document.getElementById("bulk-bar");
-  const bulkCount = document.getElementById("bulk-count");
+  const cancelEditButton = document.getElementById("cancel-edit");
   const bulkDeleteButton = document.getElementById("bulk-delete");
   const inlineMessage = document.getElementById("users-inline-message");
 
@@ -125,11 +124,22 @@ export function setupUsers() {
 
   function updateBulkCount() {
     const selected = usersCard.querySelectorAll(".row-select:checked").length;
-    if (bulkCount) {
-      bulkCount.textContent = `${selected} selected`;
-    }
     if (bulkDeleteButton) bulkDeleteButton.disabled = selected === 0;
     return selected;
+  }
+
+  // Selecting users swaps the title bar's Select and Add buttons for Cancel and Delete.
+  function setEditing(editing) {
+    usersCard.classList.toggle("editing", editing);
+    for (const button of [editToggle, addButton]) if (button) button.hidden = editing;
+    for (const button of [cancelEditButton, bulkDeleteButton]) if (button) button.hidden = !editing;
+    if (!editing) {
+      usersCard.querySelectorAll(".row-select").forEach((box) => {
+        box.checked = false;
+      });
+    }
+    updateBulkCount();
+    (editing ? cancelEditButton : editToggle)?.focus?.();
   }
 
   listen(usersCard, "click", (event) => {
@@ -203,24 +213,8 @@ export function setupUsers() {
     });
   }
 
-  if (editToggle) {
-    listen(editToggle, "click", () => {
-      const editing = usersCard.classList.toggle("editing");
-      if (bulkBar) {
-        bulkBar.classList.toggle("hidden", !editing);
-      }
-      const label = editing ? "Exit edit mode" : "Edit mode";
-      editToggle.setAttribute("aria-label", label);
-      editToggle.setAttribute("title", label);
-      editToggle.setAttribute("aria-pressed", String(editing));
-      if (!editing) {
-        usersCard.querySelectorAll(".row-select").forEach((box) => {
-          box.checked = false;
-        });
-        updateBulkCount();
-      }
-    });
-  }
+  if (editToggle) listen(editToggle, "click", () => setEditing(true));
+  if (cancelEditButton) listen(cancelEditButton, "click", () => setEditing(false));
 
   if (bulkDeleteButton) {
     listen(bulkDeleteButton, "click", () => {
@@ -234,7 +228,9 @@ export function setupUsers() {
       }
       setPageMessage("");
       deleteTargets = cleaned;
-      deleteMessage.textContent = `Delete ${cleaned.length} selected users? This cannot be undone.`;
+      deleteMessage.textContent = cleaned.length === 1
+        ? "Delete 1 selected user? This cannot be undone."
+        : `Delete ${cleaned.length} selected users? This cannot be undone.`;
       openModal(modalDelete);
     });
   }

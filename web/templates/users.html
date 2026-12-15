@@ -1,7 +1,9 @@
 <div class="page-title">
   <div><h1>Users</h1><p class="muted">Manage the people who can access your library.</p></div>
   <div class="row">
-    <button id="toggle-edit" type="button" class="button ghost icon-button" aria-pressed="false" aria-label="Edit mode" title="Edit mode">{{icon:tabler/edit}}</button>
+    <button id="cancel-edit" type="button" class="button ghost" hidden>Cancel</button>
+    <button id="bulk-delete" type="button" class="button danger" hidden disabled>Delete</button>
+    <button id="toggle-edit" type="button" class="button ghost icon-button" aria-label="Select users" title="Select users">{{icon:tabler/edit}}</button>
     <button id="open-add" type="button" class="icon-button primary" aria-label="Add user" title="Add user">
       <svg viewBox="0 0 24 24" aria-hidden="true" focusable="false"
            stroke="currentColor"
@@ -28,10 +30,6 @@
 <div class="stack">
   <div class="stack" id="users-card" data-current-user-id="{{current_user_id}}" data-current-user-role="{{current_user_role}}">
     <div id="users-inline-message" class="inline-error{{error_class}}" role="alert">{{error}}</div>
-    <div id="bulk-bar" class="bulk-bar row space-between hidden">
-      <span id="bulk-count" aria-live="polite">0 selected</span>
-      <button id="bulk-delete" type="button" class="button danger small">Delete selected</button>
-    </div>
     <div class="table-scroll" role="region" aria-label="User accounts" tabindex="0">
       <table>
         <caption class="sr-only">User accounts, access permissions, and client login activity</caption>
