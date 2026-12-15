@@ -1182,15 +1182,23 @@ body[data-page="users"] .content .icon-button svg {
 }
 
 #toggle-edit,
-#open-add {
+#open-add,
+#cancel-edit,
+#bulk-delete {
   border-color: transparent;
   background: transparent;
   color: var(--muted);
 }
 
 #open-add:hover,
-#toggle-edit:hover {
+#toggle-edit:hover,
+#cancel-edit:hover {
   color: var(--accent);
+}
+
+/* Delete reads as destructive once something is selected. */
+#bulk-delete:not(:disabled) {
+  color: var(--danger);
 }
 
 #users-card .row-select {
