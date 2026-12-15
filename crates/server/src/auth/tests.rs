@@ -585,7 +585,7 @@ fn previous_authentication_tables_are_rejected_without_modification() {
         let store = AuthStore::new(db, Duration::from_secs(60));
         let error = store.init_tables().unwrap_err();
         assert!(matches!(error, super::AuthError::IncompatibleSchema));
-        assert!(error.to_string().contains("fresh index database"));
+        assert!(error.to_string().contains("restore a compatible security backup"));
         let read = store.db.begin_read().unwrap();
         assert_eq!(
             read.open_table(old).unwrap().get("account").unwrap().unwrap().value(),

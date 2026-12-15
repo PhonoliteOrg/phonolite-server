@@ -3,12 +3,12 @@
 
 use std::collections::HashMap;
 
-use common::{Album, Artist, ArtistCredits, Track};
+use common::{Album, Artist, ArtistCredits};
 use redb::{ReadOnlyTable, ReadTransaction, ReadableTable, TableDefinition, TableError};
 use serde::de::DeserializeOwned;
 
-use super::{presented_credits, source_credits, DISPLAY_CREDIT_RESOLUTIONS};
-use crate::storage::{decode_value, ALBUMS_TABLE, ALBUM_CREDITS_TABLE, ARTISTS_TABLE, TRACKS_TABLE, TRACK_CREDITS_TABLE};
+use super::{presented_credits, DISPLAY_CREDIT_RESOLUTIONS};
+use crate::storage::{decode_value, ALBUMS_TABLE, ALBUM_CREDITS_TABLE, ARTISTS_TABLE, TRACK_CREDITS_TABLE};
 use crate::LibraryError;
 
 struct LazyTable<'txn, 'db> {
@@ -82,9 +82,6 @@ pub(crate) struct ArtistMetadata {
 pub(crate) struct AlbumMetadata {
     pub(crate) title: String,
     pub(crate) genres: Vec<String>,
-    artist_id: String,
-    artist_ids: Vec<String>,
-    artist_names: Vec<String>,
 }
 
 impl From<Artist> for ArtistMetadata {
@@ -98,13 +95,9 @@ impl From<Artist> for ArtistMetadata {
 
 impl From<Album> for AlbumMetadata {
     fn from(album: Album) -> Self {
-        let artist_ids = album.all_artist_ids().to_vec();
         Self {
             title: album.title,
             genres: album.genres,
-            artist_id: album.artist_id,
-            artist_ids,
-            artist_names: album.artist_names,
         }
     }
 }
@@ -112,7 +105,6 @@ impl From<Album> for AlbumMetadata {
 pub(crate) struct CreditReader<'txn, 'db> {
     artist_rows: LazyTable<'txn, 'db>,
     album_rows: LazyTable<'txn, 'db>,
-    track_rows: LazyTable<'txn, 'db>,
     album_credit_rows: LazyTable<'txn, 'db>,
     track_credit_rows: LazyTable<'txn, 'db>,
     resolution_rows: LazyTable<'txn, 'db>,
@@ -128,7 +120,6 @@ impl<'txn, 'db> CreditReader<'txn, 'db> {
         Self {
             artist_rows: LazyTable::new(read, ARTISTS_TABLE, false),
             album_rows: LazyTable::new(read, ALBUMS_TABLE, false),
-            track_rows: LazyTable::new(read, TRACKS_TABLE, false),
             album_credit_rows: LazyTable::new(read, ALBUM_CREDITS_TABLE, true),
             track_credit_rows: LazyTable::new(read, TRACK_CREDITS_TABLE, true),
             resolution_rows: LazyTable::new(read, DISPLAY_CREDIT_RESOLUTIONS, true),
@@ -188,22 +179,6 @@ impl<'txn, 'db> CreditReader<'txn, 'db> {
     pub(crate) fn load_album_credits(&mut self, id: &str) -> Result<ArtistCredits, LibraryError> {
         let credits = if let Some(credits) = self.album_credit_rows.get(id)? {
             presented_credits(credits, |key| self.resolution(key))?
-        } else if let Some(album) = self.album(id)? {
-            let artist_id = album.artist_id.clone();
-            let artist_ids = album.artist_ids.clone();
-            let mut names = album.artist_names.clone();
-            if names.is_empty() {
-                if let Some(artist) = self.artist(&artist_id)? {
-                    names.push(artist.name.clone());
-                }
-            }
-
-            let mut credits = source_credits(&names.join(", "), &names, "album_artist", "legacy");
-            for (credit, artist_id) in credits.credits.iter_mut().zip(artist_ids) {
-                credit.artist_id = artist_id;
-            }
-
-            credits
         } else {
             ArtistCredits::default()
         };
@@ -225,14 +200,6 @@ impl<'txn, 'db> CreditReader<'txn, 'db> {
     pub(crate) fn load_track_credits(&mut self, id: &str) -> Result<ArtistCredits, LibraryError> {
         let credits = if let Some(credits) = self.track_credit_rows.get(id)? {
             presented_credits(credits, |key| self.resolution(key))?
-        } else if let Some(track) = self.track_rows.get::<Track>(id)? {
-            let name = self.artist(&track.artist_id)?.map(|artist| artist.name.clone()).unwrap_or_default();
-            let mut credits = source_credits(&name, std::slice::from_ref(&name), "track_artist", "legacy");
-            if let Some(credit) = credits.credits.first_mut() {
-                credit.artist_id = track.artist_id;
-            }
-
-            credits
         } else {
             ArtistCredits::default()
         };
@@ -245,7 +212,6 @@ impl<'txn, 'db> CreditReader<'txn, 'db> {
         let tables = [
             &self.artist_rows,
             &self.album_rows,
-            &self.track_rows,
             &self.album_credit_rows,
             &self.track_credit_rows,
             &self.resolution_rows,

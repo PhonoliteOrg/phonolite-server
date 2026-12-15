@@ -274,30 +274,6 @@ pub(super) fn import(file: &mut File, scratch: &Scratch, limits: Limits) -> Resu
     let mut magic = vec![0; MAGIC.len()];
     file.read_exact(&mut magic).map_err(|_| "Choose a supported Phonolite metadata backup.")?;
 
-    if magic == super::MAGIC {
-        // Existing v1 exports were bounded to 64/256 MiB. Keep those bounds
-        // while reading their legacy all-in-one JSON/base64 representation.
-        if file.metadata().map_err(|err| err.to_string())?.len() > super::MAX_COMPRESSED as u64 {
-            return Err("Legacy v1 backups cannot exceed 64 MiB; export a v2 backup for larger libraries.".into());
-        }
-
-        file.seek(SeekFrom::Start(0)).map_err(|err| err.to_string())?;
-        let mut bytes = Vec::new();
-        super::ArchiveReader(&mut *file).read_to_end(&mut bytes).map_err(|err| err.to_string())?;
-        let mut legacy = super::decode_with_limit(&bytes, limits.expanded.min(super::MAX_EXPANDED as u64) as usize)?;
-        let images = super::prepare_assets(&mut legacy)?;
-        let mut staged = BTreeMap::new();
-        for (reference, bytes) in images {
-            super::ensure_archive_running()?;
-            staged.insert(reference, scratch.stage(&bytes)?);
-        }
-
-        return Ok(Import {
-            catalogs: legacy.catalogs,
-            images: staged,
-        });
-    }
-
     if magic != MAGIC {
         return Err("Choose a supported Phonolite metadata backup.".into());
     }
@@ -535,28 +511,5 @@ mod tests {
             let mut file = encoded_fixture(&scratch, &manifest, data, None);
             assert!(import(&mut file, &scratch, limits()).is_err(), "scenario {scenario}");
         }
-    }
-
-    #[test]
-    fn disk_import_accepts_existing_v1_backups() {
-        let scratch = Scratch::new().unwrap();
-        let mut catalog = CatalogBackup::default();
-        catalog.artists.push(artist(0, "logos/legacy.png"));
-        let legacy = super::super::BackupFile {
-            format_version: 1,
-            created_at: 1,
-            server_version: "old".into(),
-            catalogs: vec![catalog],
-            assets: BTreeMap::from([(
-                "logos/legacy.png".into(),
-                base64::Engine::encode(&base64::engine::general_purpose::STANDARD, b"old artwork"),
-            )]),
-        };
-        let bytes = super::super::encode(&legacy).unwrap();
-        std::fs::write(scratch.path("legacy.phonolite"), bytes).unwrap();
-        let mut file = File::open(scratch.path("legacy.phonolite")).unwrap();
-        let imported = import(&mut file, &scratch, limits()).unwrap();
-        assert_eq!(imported.catalogs[0].artists.len(), 1);
-        assert_eq!(std::fs::read(imported.images.values().next().unwrap()).unwrap(), b"old artwork");
     }
 }

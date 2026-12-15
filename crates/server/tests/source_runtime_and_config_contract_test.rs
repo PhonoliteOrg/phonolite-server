@@ -76,7 +76,6 @@ fn config_defaults_migrations_and_bind_normalization_are_encoded_in_source() {
             "stream_cache_enabled: true",
             "stream_cache_dir: \"stream_cache\".to_string()",
             "match env::var(\"PHONOLITE_CONFIG\")",
-            "if config.external_metadata_sources.is_empty()",
             "config.quic_port = config.port.saturating_add(1);",
             "validate_ports(config.port, config.admin_port, config.quic_port)",
             ".map_err(ConfigError::InvalidPorts)?;",

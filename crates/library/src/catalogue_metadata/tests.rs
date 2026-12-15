@@ -220,21 +220,8 @@ fn performer_fallback_uses_resolved_billing_and_ignores_supporting_credits() {
 }
 
 #[test]
-fn legacy_credit_tables_and_missing_metadata_keep_existing_fallbacks() {
-    let (library, album, track) = fixture();
-    let write = library.db.begin_write().unwrap();
-    write.delete_table(TRACK_CREDITS_TABLE).unwrap();
-    write.delete_table(ALBUM_CREDITS_TABLE).unwrap();
-
-    write.commit().unwrap();
-
-    let metadata = library.track_view_metadata(std::slice::from_ref(&track)).unwrap();
-    assert_eq!(metadata.tracks[0].credits, library.track_credits(&track.id).unwrap());
-    assert_eq!(metadata.tracks[0].credits.display_name, "main");
-    assert_eq!(metadata.tracks[0].credits.credits[0].source, "legacy");
-    let metadata = library.album_view_metadata(std::slice::from_ref(&album)).unwrap();
-    assert_eq!(metadata.credits[0], library.album_credits(&album.id).unwrap());
-    assert_eq!(metadata.credits[0].display_name, "main, guest");
+fn missing_metadata_reads_as_empty() {
+    let (library, _album, track) = fixture();
     let mut missing = track;
     missing.id = "missing".into();
     missing.artist_id = "absent".into();

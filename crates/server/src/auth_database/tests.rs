@@ -5,7 +5,6 @@ use sha2::{Digest, Sha256};
 use super::*;
 
 const SESSION_TTL: Duration = Duration::from_secs(3600);
-const CATALOGUE_DATA: TableDefinition<&str, u8> = TableDefinition::new("catalogue_fixture");
 
 struct StateDirectory(PathBuf);
 
@@ -32,92 +31,47 @@ impl Drop for StateDirectory {
 }
 
 #[test]
-fn migration_preserves_identity_accounts_and_sessions_and_reopens() {
+fn catalogue_accounts_from_before_auth_redb_are_refused_and_left_alone() {
     let state = StateDirectory::new();
     let catalogue = state.catalogue();
-    // Seed the pre-split layout using the existing auth writer on the catalogue.
     let legacy = AuthStore::new(catalogue.clone(), SESSION_TTL);
     legacy.init_tables().unwrap();
-    let owner = legacy.create_superadmin("owner", "fixture password").unwrap();
     let identity = legacy.opaque_setup().unwrap().serialize();
-    let app = legacy.create_session_with_device(&owner.id, "Windows fixture").unwrap();
-    let console = legacy.create_console_session(&owner.id).unwrap();
-    let activity = legacy.user_activity().unwrap()[&owner.id].last_login.clone();
     drop(legacy);
 
-    let write = catalogue.begin_write().unwrap();
-    write.open_table(CATALOGUE_DATA).unwrap().insert("track", 42).unwrap();
-    write.commit().unwrap();
-    drop(catalogue);
-
-    let catalogue = state.catalogue();
     let path = state.auth_path();
-    drop(open(&path, &catalogue, SESSION_TTL).unwrap());
-    let store = open(&path, &catalogue, SESSION_TTL).unwrap();
-    assert_eq!(store.opaque_setup().unwrap().serialize(), identity);
-    assert_eq!(store.authenticate("owner", "fixture password").unwrap(), Some(owner.clone()));
-    assert_eq!(store.user_from_token(&app.token).unwrap(), Some(owner.clone()));
-    assert_eq!(store.user_from_token(&console.token).unwrap(), Some(owner.clone()));
-    assert_eq!(store.user_activity().unwrap()[&owner.id].last_login, activity);
-
-    let read = catalogue.begin_read().unwrap();
-    assert_eq!(read.open_table(CATALOGUE_DATA).unwrap().get("track").unwrap().unwrap().value(), 42);
-    for table in REQUIRED_TABLES.into_iter().chain([USER_ACTIVITY_TABLE]) {
-        assert!(matches!(read.open_table(table), Err(redb::TableError::TableDoesNotExist(_))));
-    }
-    assert!(matches!(
-        read.open_table(CONSOLE_SESSIONS_TABLE),
-        Err(redb::TableError::TableDoesNotExist(_))
-    ));
-
-    assert_eq!(store.revoke_account_sessions(&owner.id).unwrap(), 1);
-    assert!(store.user_from_token(&app.token).unwrap().is_none());
-    assert_eq!(store.user_from_token(&console.token).unwrap(), Some(owner));
+    let Err(error) = open(&path, &catalogue, SESSION_TTL) else {
+        panic!("startup must not convert or replace accounts kept in the catalogue");
+    };
+    assert!(error.to_string().contains("unsupported authentication database format"));
+    assert!(!path.exists());
+    assert_eq!(fs::read_dir(&state.0).unwrap().count(), 1);
+    assert_eq!(catalogue_auth(&catalogue).unwrap(), CatalogueAuth::Unsupported);
+    assert_eq!(AuthStore::new(catalogue, SESSION_TTL).opaque_setup().unwrap().serialize(), identity);
 }
 
 #[test]
-fn restart_after_publication_finishes_cutover_and_requires_the_new_database() {
+fn a_fresh_install_creates_auth_redb_and_then_requires_it() {
     let state = StateDirectory::new();
     let catalogue = state.catalogue();
-    let legacy = AuthStore::new(catalogue.clone(), SESSION_TTL);
-    legacy.init_tables().unwrap();
-    let identity = legacy.opaque_setup().unwrap().serialize();
-    drop(legacy);
-
     let path = state.auth_path();
-    drop(migration_v050::migrate(&path, &catalogue, SESSION_TTL).unwrap());
-    assert!(catalogue_auth(&catalogue).unwrap() == CatalogueAuth::Legacy);
+    let identity = open(&path, &catalogue, SESSION_TTL).unwrap().opaque_setup().unwrap().serialize();
+    assert_eq!(catalogue_auth(&catalogue).unwrap(), CatalogueAuth::Dedicated);
 
     let reopened = open(&path, &catalogue, SESSION_TTL).unwrap();
     assert_eq!(reopened.opaque_setup().unwrap().serialize(), identity);
-    assert!(catalogue_auth(&catalogue).unwrap() == CatalogueAuth::Dedicated);
     drop(reopened);
 
     fs::remove_file(&path).unwrap();
     let Err(error) = open(&path, &catalogue, SESSION_TTL) else {
-        panic!("a migrated installation must require the original auth database");
+        panic!("an installation must require its original auth database");
     };
     assert!(error.to_string().contains("restore it from backup"));
     assert!(!path.exists());
-}
-
-#[test]
-fn invalid_legacy_or_existing_destination_keeps_the_source() {
-    let state = StateDirectory::new();
-    let catalogue = state.catalogue();
-    let write = catalogue.begin_write().unwrap();
-    write.open_table(USERS_TABLE).unwrap();
-    write.commit().unwrap();
-
-    let path = state.auth_path();
-    assert!(open(&path, &catalogue, SESSION_TTL).is_err());
-    assert!(!path.exists());
-    assert_eq!(fs::read_dir(&state.0).unwrap().count(), 1);
 
     fs::write(&path, b"incomplete database").unwrap();
     assert!(open(&path, &catalogue, SESSION_TTL).is_err());
     assert_eq!(fs::read(path).unwrap(), b"incomplete database");
-    assert!(catalogue_auth(&catalogue).unwrap() == CatalogueAuth::Legacy);
 }
 
 #[test]

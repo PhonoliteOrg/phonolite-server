@@ -123,50 +123,6 @@ fn artist_folder_sidecar_does_not_describe_a_different_tagged_artist() {
 }
 
 #[test]
-fn metadata_policy_upgrade_rereads_files_instead_of_reusing_old_tag_cache() {
-    let workspace = TestWorkspace::new("tag-cache-upgrade");
-    workspace.write_audio("root/Correct Artist/Album/Song.mp3");
-    let library = workspace.load_library(&[("", "root")]);
-    let path = workspace.path("root/Correct Artist/Album/Song.mp3");
-    let fingerprint = fs::metadata(&path).unwrap();
-    let old_tags = metadata::TagInfo {
-        artist: Some("Wrong Cached Artist".into()),
-        album: Some("Wrong Cached Album".into()),
-        ..Default::default()
-    };
-    let bytes = bincode::serialize(&(fingerprint.len(), fingerprint.modified().ok(), old_tags)).unwrap();
-    let db = library.db();
-    let write = db.begin_write().unwrap();
-
-    {
-        write
-            .open_table(redb::TableDefinition::<&str, &[u8]>::new("file_tags_v1"))
-            .unwrap()
-            .insert(path.to_string_lossy().as_ref(), bytes.as_slice())
-            .unwrap();
-        write
-            .open_table(crate::storage::META_TABLE)
-            .unwrap()
-            .insert("external_metadata_identity_policy", &[1u8][..])
-            .unwrap();
-    }
-
-    write.commit().unwrap();
-
-    let (reloaded, scanned) = Library::load_or_scan_with_db(vec![LibraryRoot::new("".into(), workspace.path("root"))], db.clone()).unwrap();
-    assert!(scanned);
-    let album = reloaded.list_albums(None, 1, 0).unwrap().0.remove(0);
-    assert_eq!(album.artist_names, ["Correct Artist"]);
-    assert_eq!(album.title, "Album");
-    assert!(matches!(
-        db.begin_read()
-            .unwrap()
-            .open_table(redb::TableDefinition::<&str, &[u8]>::new("file_tags_v1")),
-        Err(redb::TableError::TableDoesNotExist(_))
-    ));
-}
-
-#[test]
 fn cursor_pages_visit_each_track_once() {
     let workspace = TestWorkspace::new("cursor-pages");
     for name in ["One", "Two", "Three"] {

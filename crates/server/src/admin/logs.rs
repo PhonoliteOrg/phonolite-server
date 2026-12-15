@@ -200,10 +200,9 @@ pub async fn admin_logs_tail(State(state): State<AppState>, headers: HeaderMap, 
     let limit = query.lines.unwrap_or(LOG_UI_DEFAULT_LINES).min(LOG_MAX_LINES);
     let view = query.view.as_deref().unwrap_or("all");
     let log_path = log_file_for_view(&log_dir, view);
-    let include_issues = view == "issues";
     let result = jobs
         .spawn_blocking_named("admin_logs.rs", move || {
-            read_log_tail_snapshot(&log_path, limit, include_issues, query.revision.as_deref())
+            read_log_tail_snapshot(&log_path, limit, query.revision.as_deref())
         })
         .await;
     match result {
@@ -231,8 +230,8 @@ pub async fn admin_logs_tail(State(state): State<AppState>, headers: HeaderMap, 
     }
 }
 
-fn log_revision(path: &Path, limit: usize, include_issues: bool) -> Option<(String, u64)> {
-    let binding = format!("{}:{limit}:{include_issues}", path.to_string_lossy());
+fn log_revision(path: &Path, limit: usize) -> Option<(String, u64)> {
+    let binding = format!("{}:{limit}", path.to_string_lossy());
     let (fingerprint, updated_at) = match std::fs::metadata(path) {
         Ok(metadata) => {
             let modified = metadata.modified().ok()?.duration_since(UNIX_EPOCH).ok()?;
@@ -245,8 +244,8 @@ fn log_revision(path: &Path, limit: usize, include_issues: bool) -> Option<(Stri
     Some((blake3::hash(fingerprint.as_bytes()).to_hex().to_string(), updated_at))
 }
 
-fn read_log_tail_snapshot(path: &PathBuf, limit: usize, include_issues: bool, previous_revision: Option<&str>) -> Result<LogTailSnapshot, String> {
-    let before = log_revision(path, limit, include_issues);
+fn read_log_tail_snapshot(path: &PathBuf, limit: usize, previous_revision: Option<&str>) -> Result<LogTailSnapshot, String> {
+    let before = log_revision(path, limit);
     if let Some((revision, updated_at)) = &before {
         if previous_revision == Some(revision.as_str()) {
             return Ok(LogTailSnapshot::Unchanged {
@@ -257,8 +256,8 @@ fn read_log_tail_snapshot(path: &PathBuf, limit: usize, include_issues: bool, pr
         }
     }
 
-    let (lines, total, updated_at) = read_log_tail(path, limit, include_issues)?;
-    let after = log_revision(path, limit, include_issues);
+    let (lines, total, updated_at) = read_log_tail(path, limit)?;
+    let after = log_revision(path, limit);
     // Concurrent writes during a read must not tag the older snapshot with a
     // newer revision, which could otherwise suppress its next refresh.
     let revision = if before == after { after.map(|(revision, _)| revision) } else { None };
@@ -271,16 +270,12 @@ fn read_log_tail_snapshot(path: &PathBuf, limit: usize, include_issues: bool, pr
     }))
 }
 
-fn read_log_tail(path: &PathBuf, limit: usize, include_issues: bool) -> Result<(Vec<String>, usize, u64), String> {
+fn read_log_tail(path: &PathBuf, limit: usize) -> Result<(Vec<String>, usize, u64), String> {
     if !path.exists() {
         return Ok((Vec::new(), 0, 0));
     }
 
-    // Older all.log files may still contain issues from before their dedicated
-    // routing. Keep those records out of the other views without rewriting logs.
-    let (lines, total) = read_log_records(path, limit, |line| {
-        (include_issues || line.split_whitespace().nth(1) != Some("ISSUE")).then(|| line.to_string())
-    })?;
+    let (lines, total) = read_log_records(path, limit, |line| Some(line.to_string()))?;
     let updated_at = std::fs::metadata(path)
         .and_then(|meta| meta.modified())
         .ok()
@@ -377,12 +372,12 @@ mod tests {
     }
 
     #[test]
-    fn log_revisions_skip_unchanged_reads_and_invalidate_for_append_clear_and_selection() {
+    fn log_revisions_skip_unchanged_reads_and_invalidate_for_append_clear_and_limit() {
         use std::io::Write;
 
         let path = std::env::temp_dir().join(format!("phonolite-tail-revision-{}.log", uuid::Uuid::new_v4()));
-        std::fs::write(&path, "2026-09-30T12:00:00Z INFO first\n2026-09-30T12:00:01Z ISSUE file=bad.flac\n").unwrap();
-        let LogTailSnapshot::Full(initial) = read_log_tail_snapshot(&path, 1, false, None).unwrap() else {
+        std::fs::write(&path, "2026-09-30T12:00:00Z INFO first\n").unwrap();
+        let LogTailSnapshot::Full(initial) = read_log_tail_snapshot(&path, 1, None).unwrap() else {
             panic!("initial full snapshot");
         };
 
@@ -390,7 +385,7 @@ mod tests {
         let revision = initial.revision.unwrap();
         let modified = std::fs::metadata(&path).unwrap().modified().unwrap();
         for _ in 0..100 {
-            let snapshot = read_log_tail_snapshot(&path, 1, false, Some(&revision)).unwrap();
+            let snapshot = read_log_tail_snapshot(&path, 1, Some(&revision)).unwrap();
             let value = serde_json::to_value(snapshot).unwrap();
             assert_eq!(value["unchanged"], true);
             assert_eq!(value["revision"], revision);
@@ -400,11 +395,7 @@ mod tests {
 
         assert_eq!(std::fs::metadata(&path).unwrap().modified().unwrap(), modified);
         assert!(matches!(
-            read_log_tail_snapshot(&path, 2, false, Some(&revision)).unwrap(),
-            LogTailSnapshot::Full(_)
-        ));
-        assert!(matches!(
-            read_log_tail_snapshot(&path, 1, true, Some(&revision)).unwrap(),
+            read_log_tail_snapshot(&path, 2, Some(&revision)).unwrap(),
             LogTailSnapshot::Full(_)
         ));
         std::fs::OpenOptions::new()
@@ -413,7 +404,7 @@ mod tests {
             .unwrap()
             .write_all(b"2026-09-30T12:00:02Z INFO second\n")
             .unwrap();
-        let LogTailSnapshot::Full(appended) = read_log_tail_snapshot(&path, 1, false, Some(&revision)).unwrap() else {
+        let LogTailSnapshot::Full(appended) = read_log_tail_snapshot(&path, 1, Some(&revision)).unwrap() else {
             panic!("append invalidates revision");
         };
 
@@ -422,26 +413,26 @@ mod tests {
         let appended_revision = appended.revision.unwrap();
         assert_ne!(appended_revision, revision);
         std::fs::write(&path, "").unwrap();
-        let LogTailSnapshot::Full(cleared) = read_log_tail_snapshot(&path, 1, false, Some(&appended_revision)).unwrap() else {
+        let LogTailSnapshot::Full(cleared) = read_log_tail_snapshot(&path, 1, Some(&appended_revision)).unwrap() else {
             panic!("clear invalidates revision");
         };
 
         assert_eq!(cleared.total, 0);
         assert!(cleared.lines.is_empty());
         std::fs::remove_file(&path).unwrap();
-        let LogTailSnapshot::Full(missing) = read_log_tail_snapshot(&path, 1, false, cleared.revision.as_deref()).unwrap() else {
+        let LogTailSnapshot::Full(missing) = read_log_tail_snapshot(&path, 1, cleared.revision.as_deref()).unwrap() else {
             panic!("missing file invalidates revision");
         };
 
         assert_eq!(missing.total, 0);
         let missing_revision = missing.revision.unwrap();
         assert!(matches!(
-            read_log_tail_snapshot(&path, 1, false, Some(&missing_revision)).unwrap(),
+            read_log_tail_snapshot(&path, 1, Some(&missing_revision)).unwrap(),
             LogTailSnapshot::Unchanged { .. }
         ));
         std::fs::write(&path, "new record\n").unwrap();
         assert!(matches!(
-            read_log_tail_snapshot(&path, 1, false, Some(&missing_revision)).unwrap(),
+            read_log_tail_snapshot(&path, 1, Some(&missing_revision)).unwrap(),
             LogTailSnapshot::Full(_)
         ));
         std::fs::remove_file(&path).unwrap();
@@ -454,22 +445,22 @@ mod tests {
         std::fs::write(&path, original).unwrap();
         let modified = std::fs::metadata(&path).unwrap().modified().unwrap();
         for _ in 0..10 {
-            let (lines, total, _) = read_log_tail(&path, 2, true).unwrap();
+            let (lines, total, _) = read_log_tail(&path, 2).unwrap();
             assert_eq!(lines, ["2026-09-30T12:00:01Z WARN 中", "final without newline"]);
             assert_eq!(total, 4);
         }
 
         assert_eq!(std::fs::read_to_string(&path).unwrap(), original);
         assert_eq!(std::fs::metadata(&path).unwrap().modified().unwrap(), modified);
-        let (lines, total, _) = read_log_tail(&path, 0, true).unwrap();
+        let (lines, total, _) = read_log_tail(&path, 0).unwrap();
         assert!(lines.is_empty());
         assert_eq!(total, 4);
         std::fs::write(&path, [0xff]).unwrap();
-        assert!(read_log_tail(&path, 2, true).is_err());
+        assert!(read_log_tail(&path, 2).is_err());
         std::fs::write(&path, "").unwrap();
-        assert!(read_log_tail(&path, 2, true).unwrap().0.is_empty());
+        assert!(read_log_tail(&path, 2).unwrap().0.is_empty());
         std::fs::remove_file(&path).unwrap();
-        assert_eq!(read_log_tail(&path, 2, true).unwrap(), (Vec::new(), 0, 0));
+        assert_eq!(read_log_tail(&path, 2).unwrap(), (Vec::new(), 0, 0));
     }
 
     #[test]
@@ -504,27 +495,6 @@ mod tests {
         assert_eq!(maximum, 4, "retention grew with the complete file");
         drop(tail);
         assert_eq!(live.load(Ordering::Relaxed), 0);
-        std::fs::remove_file(&path).unwrap();
-    }
-
-    #[test]
-    fn other_log_views_exclude_historical_issues_before_counting_and_limiting() {
-        let path = std::env::temp_dir().join(format!("phonolite-log-tail-{}.log", uuid::Uuid::new_v4()));
-        std::fs::write(
-            &path,
-            "2026-09-30T12:00:00Z INFO first\n\
-             2026-09-30T12:00:01Z ISSUE file=bad.flac | error=bad\n\
-             2026-09-30T12:00:02Z WARN message=ISSUE mentioned in a normal warning\n\
-             2026-09-30T12:00:03Z ISSUE file=other.flac | error=bad\n",
-        )
-        .unwrap();
-        let (lines, total, _) = read_log_tail(&path, 1, false).unwrap();
-        assert_eq!(total, 2);
-        assert_eq!(lines.len(), 1);
-        assert!(lines[0].contains("WARN message=ISSUE"));
-        let (lines, total, _) = read_log_tail(&path, 1, true).unwrap();
-        assert_eq!(total, 4);
-        assert!(lines[0].contains("ISSUE file=other.flac"));
         std::fs::remove_file(&path).unwrap();
     }
 }

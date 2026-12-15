@@ -1,5 +1,7 @@
 use std::collections::{BTreeMap, BTreeSet};
-use std::io::{Read, Write};
+#[cfg(test)]
+use std::io::Read;
+use std::io::Write;
 use std::path::{Component, Path};
 use std::pin::Pin;
 use std::sync::Arc;
@@ -10,17 +12,9 @@ use axum::extract::{Path as AxumPath, Request, State};
 use axum::http::{header, HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::Json;
-use base64::engine::general_purpose::STANDARD;
-use base64::Engine;
-use flate2::bufread::GzDecoder;
-#[cfg(test)]
-use flate2::write::GzEncoder;
-#[cfg(test)]
-use flate2::Compression;
 use futures_util::StreamExt;
 use library::backup::{CatalogBackup, RestoreReport};
 use library::Library;
-use serde::{Deserialize, Serialize};
 use tokio::io::{AsyncRead, AsyncWriteExt, ReadBuf};
 use tokio_util::io::ReaderStream;
 
@@ -30,10 +24,6 @@ use crate::assets::{metadata_root_path, METADATA_ARCHIVE_LOCK};
 use crate::http::json_error_response;
 use crate::state::{AppState, LibraryStatus};
 
-pub(super) const MAGIC: &[u8] = b"PHONOLITE-METADATA\x01\n";
-// Compatibility bounds for the original in-memory v1 format only.
-pub(super) const MAX_COMPRESSED: usize = 64 * 1024 * 1024;
-pub(super) const MAX_EXPANDED: usize = 256 * 1024 * 1024;
 pub(super) const MAX_IMAGE: usize = 16 * 1024 * 1024;
 
 struct Download {
@@ -68,16 +58,6 @@ pub async fn limits(State(state): State<AppState>, headers: HeaderMap) -> Respon
         Ok(limits) => Json(serde_json::json!({ "max_archive_bytes": limits.archive, "max_expanded_bytes": limits.expanded })).into_response(),
         Err(err) => json_error_response(StatusCode::BAD_REQUEST, err),
     }
-}
-
-#[derive(Debug, Serialize, Deserialize)]
-pub(super) struct BackupFile {
-    pub(super) format_version: u32,
-    pub(super) created_at: u64,
-    pub(super) server_version: String,
-    pub(super) catalogs: Vec<CatalogBackup>,
-    /// Relative source references to base64-encoded downloaded image bytes.
-    pub(super) assets: BTreeMap<String, String>,
 }
 
 fn authorize(state: &AppState, headers: &HeaderMap) -> Result<Library, Response> {
@@ -712,106 +692,6 @@ pub(super) fn image_extension(reference: &str) -> Option<&str> {
         ext @ ("jpg" | "jpeg" | "png" | "gif" | "webp") => Some(ext),
         _ => None,
     }
-}
-
-#[cfg(test)]
-pub(super) fn encode(file: &BackupFile) -> Result<Vec<u8>, String> {
-    let json = serde_json::to_vec(file).map_err(|err| err.to_string())?;
-    if json.len() > MAX_EXPANDED {
-        return Err("Metadata exceeds the 256 MiB expanded backup limit.".into());
-    }
-
-    let mut encoder = GzEncoder::new(Vec::new(), Compression::default());
-    encoder.write_all(&json).map_err(|err| err.to_string())?;
-    let compressed = encoder.finish().map_err(|err| err.to_string())?;
-    let mut bytes = MAGIC.to_vec();
-    bytes.extend_from_slice(blake3::hash(&compressed).as_bytes());
-    bytes.extend_from_slice(&compressed);
-
-    if bytes.len() > MAX_COMPRESSED {
-        return Err("Backup exceeds the 64 MiB upload limit.".into());
-    }
-
-    Ok(bytes)
-}
-
-#[cfg(test)]
-fn decode(bytes: &[u8]) -> Result<BackupFile, String> {
-    decode_with_limit(bytes, MAX_EXPANDED)
-}
-
-pub(super) fn decode_with_limit(bytes: &[u8], expanded_limit: usize) -> Result<BackupFile, String> {
-    let offset = MAGIC.len() + 32;
-    if bytes.len() > MAX_COMPRESSED || bytes.len() < offset || !bytes.starts_with(MAGIC) {
-        return Err("Choose a supported Phonolite metadata backup.".into());
-    }
-
-    let compressed = &bytes[offset..];
-    if blake3::hash(compressed).as_bytes() != &bytes[MAGIC.len()..offset] {
-        return Err("Backup integrity check failed; the file is damaged.".into());
-    }
-
-    let mut decoder = GzDecoder::new(compressed);
-    let mut json = Vec::new();
-    decoder
-        .by_ref()
-        .take(expanded_limit as u64 + 1)
-        .read_to_end(&mut json)
-        .map_err(|_| "Invalid compressed backup.")?;
-
-    if json.len() > expanded_limit {
-        return Err(format!("Expanded legacy backup exceeds its {expanded_limit}-byte limit."));
-    }
-
-    if !decoder.into_inner().is_empty() {
-        return Err("Unexpected data after the backup.".into());
-    }
-
-    let file: BackupFile = serde_json::from_slice(&json).map_err(|_| "Invalid backup contents.".to_string())?;
-    if file.format_version != 1 {
-        return Err("Unsupported backup version; upgrade the server first.".into());
-    }
-
-    if file.catalogs.is_empty() {
-        return Err("The backup has no metadata catalog.".into());
-    }
-
-    Ok(file)
-}
-
-/// Validate every asset before any filesystem or database write. Imported names
-/// become content-addressed files, never paths supplied by the archive.
-pub(super) fn prepare_assets(file: &mut BackupFile) -> Result<BTreeMap<String, Vec<u8>>, String> {
-    let mut images = BTreeMap::new();
-    let mut mapped = BTreeMap::new();
-    for (reference, encoded) in &file.assets {
-        let ext = image_extension(reference).ok_or("Invalid artwork path in backup.")?;
-
-        if encoded.len() > (MAX_IMAGE + 2) / 3 * 4 {
-            return Err("Backup artwork exceeds 16 MiB.".into());
-        }
-
-        let bytes = STANDARD.decode(encoded).map_err(|_| "Invalid backup artwork.")?;
-        if bytes.len() > MAX_IMAGE {
-            return Err("Backup artwork exceeds 16 MiB.".into());
-        }
-
-        let target = format!("restored/{}.{}", blake3::hash(&bytes).to_hex(), ext);
-        mapped.insert(reference.clone(), target.clone());
-        images.insert(target, bytes);
-    }
-
-    for catalog in &mut file.catalogs {
-        for artist in &mut catalog.artists {
-            for reference in [&mut artist.logo_ref, &mut artist.banner_ref] {
-                // Missing artwork is a missing field, not a dangling path that
-                // prevents normal providers from supplying it later.
-                *reference = reference.as_ref().and_then(|value| mapped.get(value)).cloned();
-            }
-        }
-    }
-
-    Ok(images)
 }
 
 pub(super) fn write_assets(root: &Path, images: &BTreeMap<String, Vec<u8>>) -> Result<(), String> {

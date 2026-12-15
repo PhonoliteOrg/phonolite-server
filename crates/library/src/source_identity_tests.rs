@@ -82,7 +82,6 @@ fn raw_source_credit_reads_do_not_create_rows_or_fall_back_to_enriched_records()
 
     write.commit().unwrap();
 
-    assert_eq!(library.album_credits("album").unwrap().display_name, "Provider display");
     assert_eq!(library.raw_album_credits("album").unwrap(), common::ArtistCredits::default());
     let read = library.db.begin_read().unwrap();
     assert!(matches!(

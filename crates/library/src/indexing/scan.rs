@@ -66,12 +66,6 @@ pub(in super::super) fn scan_lock(cancellation: &AtomicBool) -> Result<parking_l
 }
 
 const MANIFEST: &str = "file_manifest_v1";
-const EXTERNAL_IDENTITY_POLICY_KEY: &str = "external_metadata_identity_policy";
-const EXTERNAL_IDENTITY_POLICY_VERSION: &[u8] = &[3];
-const ARTIST_CREDIT_POLICY_KEY: &str = "artist_credit_identity_policy";
-const ARTIST_CREDIT_POLICY_VERSION: &[u8] = &[3];
-const AUDIO_FORMAT_POLICY_KEY: &str = "audio_format_policy";
-const AUDIO_FORMAT_POLICY_VERSION: &[u8] = &[1];
 pub(in super::super) const DISPLAY_CREDIT_RESOLUTIONS_DIRTY: &str = "display_credit_resolutions_dirty";
 
 impl crate::Library {
@@ -90,77 +84,16 @@ impl crate::Library {
     }
 }
 
-pub(in super::super) fn needs_identity_policy_recovery(db: &Database) -> Result<bool, LibraryError> {
+pub(in super::super) fn needs_catalog_recovery(db: &Database) -> Result<bool, LibraryError> {
     let read = db.begin_read()?;
     let table = match read.open_table(META_TABLE) {
         Ok(table) => table,
-        Err(TableError::TableDoesNotExist(_)) => return Ok(true),
+        Err(TableError::TableDoesNotExist(_)) => return Ok(false),
         Err(err) => return Err(err.into()),
     };
-
-    let current = table
-        .get(EXTERNAL_IDENTITY_POLICY_KEY)?
-        .is_some_and(|value| value.value() == EXTERNAL_IDENTITY_POLICY_VERSION);
-    if !current {
-        return Ok(true);
-    }
-
-    for (credits, media) in [(ALBUM_CREDITS_TABLE, ALBUMS_TABLE), (TRACK_CREDITS_TABLE, TRACKS_TABLE)] {
-        let credits = match read.open_table(credits) {
-            Ok(table) => table,
-            Err(TableError::TableDoesNotExist(_)) => return Ok(true),
-            Err(err) => return Err(err.into()),
-        };
-
-        let media = read.open_table(media)?;
-        if credits.len()? != media.len()? {
-            return Ok(true);
-        }
-    }
-
-    Ok(false)
-}
-
-pub(in super::super) fn needs_catalog_recovery(db: &Database) -> Result<bool, LibraryError> {
-    if needs_identity_policy_recovery(db)? || needs_credit_policy_recovery(db)? || needs_audio_format_recovery(db)? {
-        return Ok(true);
-    }
-
-    let read = db.begin_read()?;
-    let table = read.open_table(META_TABLE)?;
     let dirty = table.get(DISPLAY_CREDIT_RESOLUTIONS_DIRTY)?.is_some();
 
     Ok(dirty)
-}
-
-fn needs_audio_format_recovery(db: &Database) -> Result<bool, LibraryError> {
-    let read = db.begin_read()?;
-    let table = match read.open_table(META_TABLE) {
-        Ok(table) => table,
-        Err(TableError::TableDoesNotExist(_)) => return Ok(true),
-        Err(err) => return Err(err.into()),
-    };
-
-    let current = table
-        .get(AUDIO_FORMAT_POLICY_KEY)?
-        .is_some_and(|value| value.value() == AUDIO_FORMAT_POLICY_VERSION);
-
-    Ok(!current)
-}
-
-fn needs_credit_policy_recovery(db: &Database) -> Result<bool, LibraryError> {
-    let read = db.begin_read()?;
-    let table = match read.open_table(META_TABLE) {
-        Ok(table) => table,
-        Err(TableError::TableDoesNotExist(_)) => return Ok(true),
-        Err(err) => return Err(err.into()),
-    };
-
-    let current = table
-        .get(ARTIST_CREDIT_POLICY_KEY)?
-        .is_some_and(|value| value.value() == ARTIST_CREDIT_POLICY_VERSION);
-
-    Ok(!current)
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
@@ -246,9 +179,6 @@ fn scan_locked_detailed(
 ) -> Result<ScanOutcome, LibraryError> {
     crate::check_cancelled(cancellation)?;
     let lock_done = started.elapsed();
-    let recover_external_metadata = needs_identity_policy_recovery(db)?;
-    let recover_artist_credits = needs_credit_policy_recovery(db)?;
-    let recover_audio_formats = needs_audio_format_recovery(db)?;
     let read = db.begin_read()?;
     let previous = read
         .open_table(META_TABLE)
@@ -320,12 +250,7 @@ fn scan_locked_detailed(
     let inventory_done = started.elapsed();
     crate::check_cancelled(cancellation)?;
 
-    if !force
-        && !recover_external_metadata
-        && !recover_artist_credits
-        && !recover_audio_formats
-        && !resolutions_dirty
-        && previous.as_ref() == Some(&manifest)
+    if !force && !resolutions_dirty && previous.as_ref() == Some(&manifest)
     {
         let stats = read_stats(db)?;
         if profile_enabled() {
@@ -361,7 +286,7 @@ fn scan_locked_detailed(
     let cached = read.open_table(FILE_TAGS).ok();
     for (path, fingerprint) in &audio {
         crate::check_cancelled(cancellation)?;
-        let previous = if force || recover_external_metadata || recover_artist_credits || recover_audio_formats {
+        let previous = if force {
             None
         } else {
             cached
@@ -449,17 +374,13 @@ fn scan_locked_detailed(
     let write = crate::begin_write_cancellable(db, cancellation)?;
     crate::check_cancelled(cancellation)?;
     let writer_done = started.elapsed();
-    // Previous provider lookups lacked reliable artist/release identity
-    // checks. Rebuild from local sources once rather than carrying any of
-    // those old credits, descriptions, genres, or artwork references forward.
-    let invalidated = if !force && !recover_external_metadata {
+    let invalidated = if !force {
         preserve_enrichment(
             roots,
             &staged,
             &write,
             &local_artists,
             &local_albums,
-            !recover_artist_credits,
             &resolutions,
             cancellation,
         )?
@@ -563,22 +484,12 @@ fn scan_locked_detailed(
         }
     }
 
-    if force || recover_external_metadata {
+    if force {
         clear_table(&write, EXTERNAL_ATTEMPTS_TABLE)?;
         clear_table(&write, crate::metadata_retry::METADATA_RETRIES)?;
     } else {
         prune_external_attempts(&write, &staging_read, &invalidated, cancellation)?;
         crate::metadata_retry::prune_retries(&write, &staging_read)?;
-    }
-
-    if recover_external_metadata || recover_artist_credits {
-        write.delete_table(TableDefinition::<&str, &[u8]>::new("file_tags_v1"))?;
-        write.delete_table(TableDefinition::<&str, &[u8]>::new("file_tags_v2"))?;
-        write.delete_table(TableDefinition::<&str, &[u8]>::new("file_tags_v3"))?;
-    }
-
-    if recover_audio_formats {
-        write.delete_table(TableDefinition::<&str, &[u8]>::new("file_tags_v4"))?;
     }
 
     replace_source_records(&write, LOCAL_ARTISTS, &local_artists, cancellation)?;
@@ -621,9 +532,6 @@ fn scan_locked_detailed(
         let mut meta = write.open_table(META_TABLE)?;
         let manifest_bytes = encode_value(&manifest)?;
         meta.insert(MANIFEST, manifest_bytes.as_slice())?;
-        meta.insert(EXTERNAL_IDENTITY_POLICY_KEY, EXTERNAL_IDENTITY_POLICY_VERSION)?;
-        meta.insert(ARTIST_CREDIT_POLICY_KEY, ARTIST_CREDIT_POLICY_VERSION)?;
-        meta.insert(AUDIO_FORMAT_POLICY_KEY, AUDIO_FORMAT_POLICY_VERSION)?;
     }
 
     crate::check_cancelled(cancellation)?;

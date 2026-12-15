@@ -11,10 +11,6 @@ use crate::auth::store::{
 };
 use crate::auth::{AuthError, AuthStore};
 
-// TODO: Remove the legacy copy and cutover code in the server release after 0.5.0.
-// Keep the startup checks for a missing auth.redb or an upgrade that skipped 0.5.0.
-mod migration_v050;
-
 #[cfg(test)]
 mod tests;
 
@@ -25,10 +21,10 @@ const REQUIRED_TABLES: [TableDefinition<&str, &[u8]>; 4] = [USERS_TABLE, SESSION
 // startup with a missing file must stop before it can generate a new identity.
 const DEDICATED_AUTH: TableDefinition<&str, u8> = TableDefinition::new("dedicated_auth_v1");
 
-#[derive(PartialEq, Eq)]
+#[derive(Debug, PartialEq, Eq)]
 enum CatalogueAuth {
     Fresh,
-    Legacy,
+    /// Accounts kept inside the catalogue, from before auth.redb. Startup no longer converts them.
     Unsupported,
     Dedicated,
 }
@@ -40,7 +36,6 @@ pub(crate) fn open(path: &Path, catalogue: &Database, session_ttl: Duration) -> 
     } else {
         match layout {
             CatalogueAuth::Fresh => install(path, session_ttl, |store| Ok(store.init_tables()?))?,
-            CatalogueAuth::Legacy => migration_v050::migrate(path, catalogue, session_ttl)?,
             CatalogueAuth::Unsupported => return Err(AuthError::IncompatibleSchema.into()),
             CatalogueAuth::Dedicated => {
                 return Err(io::Error::new(
@@ -55,10 +50,6 @@ pub(crate) fn open(path: &Path, catalogue: &Database, session_ttl: Duration) -> 
     if layout != CatalogueAuth::Dedicated {
         sync_parent(path)?;
         let write = library::begin_write(catalogue)?;
-        if layout == CatalogueAuth::Legacy {
-            migration_v050::retire_if_copied(catalogue, &store.db, &write)?;
-        }
-
         write.open_table(DEDICATED_AUTH)?;
         write.commit()?;
     }
@@ -74,14 +65,12 @@ fn catalogue_auth(catalogue: &Database) -> DatabaseResult<CatalogueAuth> {
         if name == DEDICATED_AUTH.name() {
             return Ok(CatalogueAuth::Dedicated);
         }
-        if is_unsupported_auth_table(name) {
-            layout = CatalogueAuth::Unsupported;
-        } else if layout == CatalogueAuth::Fresh
-            && (REQUIRED_TABLES.iter().any(|definition| definition.name() == name)
-                || USER_ACTIVITY_TABLE.name() == name
-                || CONSOLE_SESSIONS_TABLE.name() == name)
+        if is_unsupported_auth_table(name)
+            || REQUIRED_TABLES.iter().any(|definition| definition.name() == name)
+            || USER_ACTIVITY_TABLE.name() == name
+            || CONSOLE_SESSIONS_TABLE.name() == name
         {
-            layout = CatalogueAuth::Legacy;
+            layout = CatalogueAuth::Unsupported;
         }
     }
 

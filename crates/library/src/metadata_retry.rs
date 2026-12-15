@@ -17,9 +17,7 @@ struct Receipt {
     outcome: String,
     next_attempt: u64,
     owner: Option<u64>,
-    #[serde(default)]
     refresh: Option<u64>,
-    #[serde(default)]
     last_attempt: u64,
 }
 
@@ -416,7 +414,7 @@ mod tests {
     }
 
     #[test]
-    fn startup_recovery_releases_legacy_orphans_but_keeps_completed_cooldowns() {
+    fn startup_recovery_releases_orphans_but_keeps_completed_cooldowns() {
         let library = library();
         library
             .claim_metadata_request("artist:complete", "source", Duration::from_secs(3600), false)
@@ -428,12 +426,14 @@ mod tests {
 
         {
             let mut table = write.open_table(METADATA_RETRIES).unwrap();
-            // Persisted legacy receipts have no refresh or last_attempt fields.
+            // An attempt left in progress by a process that no longer runs.
             let bytes = serde_json::to_vec(&serde_json::json!({
                 "fingerprint": "source",
                 "outcome": "in_progress",
                 "next_attempt": crate::now_secs()+86400,
-                "owner": 17
+                "owner": 17,
+                "refresh": null,
+                "last_attempt": 0
             }))
             .unwrap();
             table.insert("artist:orphan", bytes.as_slice()).unwrap();

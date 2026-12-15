@@ -1,6 +1,3 @@
-#[path = "download_jobs/legacy.rs"]
-mod legacy;
-
 use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -46,25 +43,7 @@ impl DownloadJobStore {
         }
 
         write_txn.commit().map_err(|err| err.to_string())?;
-        self.compact_events()?;
-
-        let read_txn = self.db.begin_read().map_err(|err| err.to_string())?;
-        match read_txn.open_table(TableDefinition::<&str, &[u8]>::new("download_jobs_v2")) {
-            Ok(table) => {
-                let legacy_jobs = table.len().map_err(|err| err.to_string())?;
-                if legacy_jobs > 0 {
-                    tracing::warn!(
-                        legacy_jobs,
-                        "Old download queues may contain shared personalization data; preserved but retired from \
-                            account access. Recreate download queues to generate account-isolated metadata."
-                    );
-                }
-            }
-            Err(TableError::TableDoesNotExist(_)) => {}
-            Err(err) => return Err(err.to_string()),
-        }
-
-        Ok(())
+        self.compact_events()
     }
 
     fn compact_events(&self) -> Result<(), String> {
@@ -79,24 +58,21 @@ impl DownloadJobStore {
         drop(jobs);
         let events = read_txn.open_table(DOWNLOAD_JOB_EVENTS_TABLE).map_err(|err| err.to_string())?;
         let mut remove = Vec::new();
-        let mut rewrite = Vec::new();
         for entry in events.iter().map_err(|err| err.to_string())? {
             let (key, value) = entry.map_err(|err| err.to_string())?;
             let key = key.value().to_string();
-            let mut event: DownloadJobEvent = decode_value(value.value())?;
+            let event: DownloadJobEvent = decode_value(value.value())?;
             if job_cursors
                 .get(&event.job_id)
                 .is_none_or(|cursor| event.cursor <= cursor.saturating_sub(MAX_EVENTS_PER_JOB))
             {
                 remove.push(key);
-            } else if event.job.take().is_some() {
-                rewrite.push((key, encode_value(&event)?));
             }
         }
         drop(events);
         drop(read_txn);
 
-        if remove.is_empty() && rewrite.is_empty() {
+        if remove.is_empty() {
             return Ok(());
         }
         let write_txn = ::library::begin_write(&self.db).map_err(|err| err.to_string())?;
@@ -104,9 +80,6 @@ impl DownloadJobStore {
             let mut events = write_txn.open_table(DOWNLOAD_JOB_EVENTS_TABLE).map_err(|err| err.to_string())?;
             for key in remove {
                 events.remove(key.as_str()).map_err(|err| err.to_string())?;
-            }
-            for (key, bytes) in rewrite {
-                events.insert(key.as_str(), bytes.as_slice()).map_err(|err| err.to_string())?;
             }
         }
         write_txn.commit().map_err(|err| err.to_string())
@@ -622,28 +595,11 @@ fn encode_value<T: Serialize>(value: &T) -> Result<Vec<u8>, String> {
     Ok(bytes)
 }
 
-trait StoredRecord: for<'de> Deserialize<'de> {
-    fn read_legacy(bytes: &[u8]) -> Result<Self, String>;
-}
-
-impl StoredRecord for DownloadJob {
-    fn read_legacy(bytes: &[u8]) -> Result<Self, String> {
-        legacy::decode_job(bytes)
-    }
-}
-
-impl StoredRecord for DownloadJobEvent {
-    fn read_legacy(bytes: &[u8]) -> Result<Self, String> {
-        legacy::decode_event(bytes)
-    }
-}
-
-fn decode_value<T: StoredRecord>(bytes: &[u8]) -> Result<T, String> {
-    if let Some(payload) = bytes.strip_prefix(RECORD_JSON_PREFIX) {
-        serde_json::from_slice(payload).map_err(|err| err.to_string())
-    } else {
-        T::read_legacy(bytes)
-    }
+fn decode_value<T: for<'de> Deserialize<'de>>(bytes: &[u8]) -> Result<T, String> {
+    let payload = bytes
+        .strip_prefix(RECORD_JSON_PREFIX)
+        .ok_or_else(|| "download record is not in the current format".to_string())?;
+    serde_json::from_slice(payload).map_err(|err| err.to_string())
 }
 
 fn now_millis() -> u64 {
@@ -770,26 +726,6 @@ mod tests {
     }
 
     #[test]
-    fn tagged_json_without_download_profile_migrates_to_original() {
-        let (store, _db) = test_store();
-        let job = store.create_record(
-            "alice".into(),
-            "phone".into(),
-            "old".into(),
-            DownloadJobScope {
-                kind: "track".into(),
-                id: Some("song".into()),
-                track_ids: vec![],
-            },
-            vec![],
-        );
-        let mut json = serde_json::to_value(job).unwrap();
-        json.as_object_mut().unwrap().remove("profile");
-        let job: DownloadJob = serde_json::from_value(json).unwrap();
-        assert_eq!(job.profile, DownloadProfile::Original);
-    }
-
-    #[test]
     fn job_events_replay_after_cursor() {
         let (store, _db) = test_store();
         let scope = DownloadJobScope {
@@ -834,7 +770,7 @@ mod tests {
     }
 
     #[test]
-    fn startup_removes_orphan_events_and_old_job_snapshots() {
+    fn startup_removes_orphan_events() {
         let (store, _db) = test_store();
         let scope = DownloadJobScope {
             kind: "track".into(),
@@ -845,21 +781,13 @@ mod tests {
             .upsert_job(store.create_record("alice".into(), "client".into(), "request".into(), scope, Vec::new()))
             .unwrap();
         let current = store.append_event(job, "created", "created").unwrap();
-        let mut legacy = current.clone();
-        legacy.job = store.get_job(&legacy.job_id).unwrap();
         let orphan = DownloadJobEvent {
             job_id: "deleted-job".into(),
-            ..legacy.clone()
+            ..current.clone()
         };
         let write = ::library::begin_write(&store.db).unwrap();
         {
             let mut table = write.open_table(DOWNLOAD_JOB_EVENTS_TABLE).unwrap();
-            table
-                .insert(
-                    job_event_key(&legacy.job_id, legacy.cursor).as_str(),
-                    encode_value(&legacy).unwrap().as_slice(),
-                )
-                .unwrap();
             table
                 .insert(
                     job_event_key(&orphan.job_id, orphan.cursor).as_str(),
@@ -870,7 +798,7 @@ mod tests {
         write.commit().unwrap();
 
         store.init_tables().unwrap();
-        assert!(store.events_after(&legacy.job_id, 0).unwrap()[0].job.is_none());
+        assert_eq!(store.events_after(&current.job_id, 0).unwrap().len(), 1);
         assert!(store.events_after(&orphan.job_id, 0).unwrap().is_empty());
     }
 
@@ -899,161 +827,5 @@ mod tests {
         store
             .upsert_job(store.create_record("bob".into(), "client".into(), "request".into(), scope, Vec::new()))
             .unwrap();
-    }
-
-    #[test]
-    fn shared_personalization_snapshots_are_retired_without_changing_legacy_tables() {
-        const LEGACY_JOBS: TableDefinition<&str, &[u8]> = TableDefinition::new("download_jobs_v2");
-        const LEGACY_REQUESTS: TableDefinition<&str, &[u8]> = TableDefinition::new("download_job_request_index_v2");
-        const LEGACY_SCOPES: TableDefinition<&str, &[u8]> = TableDefinition::new("download_job_scope_index_v2");
-        const LEGACY_EVENTS: TableDefinition<&str, &[u8]> = TableDefinition::new("download_job_events_v2");
-        let (store, _db) = test_store();
-        let scopes = [
-            DownloadJobScope {
-                kind: "playlist".into(),
-                id: Some("legacy-ownerless-playlist".into()),
-                track_ids: Vec::new(),
-            },
-            DownloadJobScope {
-                kind: "liked".into(),
-                id: None,
-                track_ids: Vec::new(),
-            },
-        ];
-        let shared_metadata: crate::offline_metadata::OfflineTrackMetadata = serde_json::from_value(serde_json::json!({
-            "schema_version": 6,
-            "track": {
-                "id": "track-from-shared-collection", "title": "Song", "artist": "Artist",
-                "album": "Album", "artist_id": "artist", "album_id": "album",
-                "duration_ms": 1000, "genres": [], "liked": true, "in_playlists": true
-            },
-            "album": {
-                "id": "album", "artist_id": "artist", "artist_ids": ["artist"],
-                "artist_name": "Artist", "artist_names": ["Artist"], "title": "Album",
-                "genres": [], "track_count": 1
-            },
-            "artist": {
-                "id": "artist", "name": "Artist", "genres": [], "album_count": 1
-            }
-        }))
-        .unwrap();
-        let mut old_rows = Vec::new();
-        for (index, scope) in scopes.iter().enumerate() {
-            let mut job = store.create_record(
-                "alice".into(),
-                "client".into(),
-                format!("request-{index}"),
-                scope.clone(),
-                vec![DownloadJobItem {
-                    profile: DownloadProfile::Original,
-                    rendition_id: None,
-                    position: 0,
-                    track_id: "track-from-shared-collection".into(),
-                    status: DownloadJobItemStatus::ReadyToDownload,
-                    download_url: Some("/api/download/tracks/old/file".into()),
-                    offline_metadata: Some(shared_metadata.clone()),
-                    byte_length: Some(1),
-                    content_type: Some("audio/flac".into()),
-                    etag: None,
-                    sha256: None,
-                    error: None,
-                }],
-            );
-            job.request_key = request_index_key("alice", "client", &job.client_request_id);
-            job.event_cursor = 1;
-            let event = DownloadJobEvent {
-                cursor: 1,
-                job_id: job.job_id.clone(),
-                kind: "created".into(),
-                message: "Old shared collection snapshot".into(),
-                created_at: job.created_at,
-                job: Some(job.clone()),
-            };
-            let job_bytes = encode_value(&job).unwrap();
-            let event_bytes = encode_value(&event).unwrap();
-            let scope_key = scoped_index_key("alice", "client", scope);
-            let event_key = job_event_key(&job.job_id, 1);
-            let txn = ::library::begin_write(&store.db).unwrap();
-            txn.open_table(LEGACY_JOBS)
-                .unwrap()
-                .insert(job.job_id.as_str(), job_bytes.as_slice())
-                .unwrap();
-            txn.open_table(LEGACY_REQUESTS)
-                .unwrap()
-                .insert(job.request_key.as_str(), job.job_id.as_bytes())
-                .unwrap();
-            txn.open_table(LEGACY_SCOPES)
-                .unwrap()
-                .insert(scope_key.as_str(), job.job_id.as_bytes())
-                .unwrap();
-            txn.open_table(LEGACY_EVENTS)
-                .unwrap()
-                .insert(event_key.as_str(), event_bytes.as_slice())
-                .unwrap();
-
-            txn.commit().unwrap();
-
-            old_rows.push((job, job_bytes, scope_key, event_key, event_bytes));
-        }
-
-        store.init_tables().unwrap();
-        assert!(store.list_jobs("alice", None, None, None).unwrap().is_empty());
-        for (old_job, _, _, _, _) in &old_rows {
-            assert!(store.get_job(&old_job.job_id).unwrap().is_none());
-            assert!(store.get_by_request("alice", "client", &old_job.client_request_id).unwrap().is_none());
-            assert!(store.get_by_scope("alice", "client", &old_job.scope).unwrap().is_none());
-            assert!(store.events_after(&old_job.job_id, 0).unwrap().is_empty());
-        }
-
-        // Reusing the same user, request ID, and scope must create fresh queues
-        // without reviving the old collection membership or event snapshots.
-        let mut fresh_jobs = Vec::new();
-        for (old_job, _, _, _, _) in &old_rows {
-            let fresh = store
-                .upsert_job(store.create_record(
-                    old_job.user_id.clone(),
-                    old_job.client_id.clone(),
-                    old_job.client_request_id.clone(),
-                    old_job.scope.clone(),
-                    Vec::new(),
-                ))
-                .unwrap();
-            assert_ne!(fresh.job_id, old_job.job_id);
-            assert!(fresh.items.is_empty());
-            assert_eq!(
-                store.get_by_request("alice", "client", &fresh.client_request_id).unwrap().unwrap().job_id,
-                fresh.job_id
-            );
-            assert_eq!(store.get_by_scope("alice", "client", &fresh.scope).unwrap().unwrap().job_id, fresh.job_id);
-            assert!(store.get_by_request("bob", "client", &fresh.client_request_id).unwrap().is_none());
-            store.append_event(fresh.clone(), "created", "Account-isolated queue").unwrap();
-            assert_eq!(store.events_after(&fresh.job_id, 0).unwrap().len(), 1);
-            assert!(store.events_after(&old_job.job_id, 0).unwrap().is_empty());
-            fresh_jobs.push(fresh);
-        }
-
-        assert_eq!(store.list_jobs("alice", None, None, None).unwrap().len(), 2);
-        assert!(store.list_jobs("bob", None, None, None).unwrap().is_empty());
-        for fresh in fresh_jobs {
-            store.delete_job(&fresh).unwrap();
-        }
-
-        store.init_tables().unwrap();
-        assert!(store.list_jobs("alice", None, None, None).unwrap().is_empty());
-
-        let txn = store.db.begin_read().unwrap();
-        for (definition, key_column) in [(LEGACY_JOBS, 0), (LEGACY_REQUESTS, 1), (LEGACY_SCOPES, 2), (LEGACY_EVENTS, 3)] {
-            let table = txn.open_table(definition).unwrap();
-            assert_eq!(table.len().unwrap(), 2);
-            for (job, job_bytes, scope_key, event_key, event_bytes) in &old_rows {
-                let (key, expected) = match key_column {
-                    0 => (job.job_id.as_str(), job_bytes.as_slice()),
-                    1 => (job.request_key.as_str(), job.job_id.as_bytes()),
-                    2 => (scope_key.as_str(), job.job_id.as_bytes()),
-                    _ => (event_key.as_str(), event_bytes.as_slice()),
-                };
-                assert_eq!(table.get(key).unwrap().unwrap().value(), expected);
-            }
-        }
     }
 }

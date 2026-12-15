@@ -4,48 +4,17 @@ use std::fs;
 use std::net::{IpAddr, SocketAddr};
 use std::path::{Path, PathBuf};
 
-use serde::{Deserialize, Deserializer, Serialize};
+use serde::{Deserialize, Serialize};
 
 use crate::external::Provider;
 
 pub const CONFIG_VERSION: u32 = 9;
 
-#[derive(Clone, Debug, Serialize)]
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
 #[serde(default)]
 pub struct MusicRootConfig {
     pub id: String,
     pub path: String,
-}
-
-impl Default for MusicRootConfig {
-    fn default() -> Self {
-        Self {
-            id: String::new(),
-            path: String::new(),
-        }
-    }
-}
-
-impl<'de> Deserialize<'de> for MusicRootConfig {
-    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
-    where
-        D: Deserializer<'de>,
-    {
-        #[derive(Deserialize)]
-        #[serde(untagged)]
-        enum Repr {
-            Path(String),
-            Full { id: Option<String>, path: String },
-        }
-
-        let repr = Repr::deserialize(deserializer)?;
-        let (id, path) = match repr {
-            Repr::Path(path) => (String::new(), path),
-            Repr::Full { id, path } => (id.unwrap_or_default(), path),
-        };
-
-        Ok(Self { id, path })
-    }
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -74,7 +43,6 @@ impl Default for MetadataSourceConfig {
 #[serde(default)]
 pub struct ServerConfig {
     pub version: u32,
-    pub music_root: String,
     #[serde(default)]
     pub music_roots: Vec<MusicRootConfig>,
     pub index_path: String,
@@ -84,7 +52,6 @@ pub struct ServerConfig {
     /// Aggregate decompressed bound for an entire backup set.
     pub metadata_backup_max_expanded_mib: u64,
     pub metadata_backup_max_manifest_mib: u64,
-    #[serde(alias = "log_path")]
     pub log_dir: String,
     pub log_debug_enabled: bool,
     pub port: u16,
@@ -109,10 +76,6 @@ pub struct ServerConfig {
     pub stats_collection_enabled: bool,
     pub external_metadata_enabled: bool,
     pub external_metadata_sources: Vec<MetadataSourceConfig>,
-    #[serde(default, skip_serializing)]
-    pub external_metadata_provider: String,
-    #[serde(default, skip_serializing)]
-    pub external_metadata_api_key: String,
     pub external_metadata_min_interval_secs: u64,
     pub external_metadata_timeout_secs: u64,
     pub external_metadata_enrich_on_scan: bool,
@@ -180,7 +143,6 @@ impl Default for ServerConfig {
     fn default() -> Self {
         Self {
             version: CONFIG_VERSION,
-            music_root: "".to_string(),
             music_roots: Vec::new(),
             index_path: "library.redb".to_string(),
             metadata_path: "metadata".to_string(),
@@ -206,8 +168,6 @@ impl Default for ServerConfig {
             stats_collection_enabled: false,
             external_metadata_enabled: false,
             external_metadata_sources: Vec::new(),
-            external_metadata_provider: "theaudiodb".to_string(),
-            external_metadata_api_key: "".to_string(),
             external_metadata_min_interval_secs: 60 * 60 * 24,
             external_metadata_timeout_secs: 8,
             external_metadata_enrich_on_scan: false,
@@ -341,26 +301,6 @@ pub fn load_or_create_config(path: &Path) -> Result<(ServerConfig, bool), Config
     if path.exists() {
         let contents = fs::read_to_string(path)?;
         let mut config: ServerConfig = serde_yaml::from_str(&contents)?;
-        let legacy_bind_addr = config.bind_addr.clone();
-        if config.external_metadata_sources.is_empty() {
-            let provider = config.external_metadata_provider.trim();
-            let api_key = config.external_metadata_api_key.trim();
-            if !api_key.is_empty() && provider.eq_ignore_ascii_case("theaudiodb") {
-                config.external_metadata_sources.push(MetadataSourceConfig {
-                    id: format!("src-{}", source_id_suffix()),
-                    provider: Provider::TheAudioDb,
-                    enabled: config.external_metadata_enabled,
-                    api_key: api_key.to_string(),
-                    user_agent: String::new(),
-                });
-            }
-        }
-
-        let prev_version = config.version;
-        if config.version < CONFIG_VERSION {
-            config.version = CONFIG_VERSION;
-        }
-
         if config.metadata_path.trim().is_empty() {
             config.metadata_path = "metadata".to_string();
         }
@@ -376,31 +316,6 @@ pub fn load_or_create_config(path: &Path) -> Result<(ServerConfig, bool), Config
         // A hand-edited value outside the range would otherwise make every later save fail.
         config.vibe_index_workers = config.vibe_index_workers.clamp(1, MAX_VIBE_INDEX_WORKERS);
 
-        if prev_version < 7 {
-            config.log_debug_enabled = false;
-        }
-
-        if prev_version < 8 && config.log_dir.trim().is_empty() {
-            config.log_dir = "logs".to_string();
-        }
-
-        if config.port == 0 {
-            if let Some(bind_addr) = legacy_bind_addr.as_deref() {
-                if let Some(port) = parse_port(bind_addr) {
-                    config.port = port;
-                }
-            }
-
-            if config.port == 0 {
-                config.port = 3000;
-            }
-        }
-
-        if prev_version < 5 {
-            config.quic_enabled = true;
-            config.quic_self_signed = true;
-        }
-
         if config.quic_port == 0 {
             config.quic_port = config.port.saturating_add(1);
         }
@@ -414,7 +329,7 @@ pub fn load_or_create_config(path: &Path) -> Result<(ServerConfig, bool), Config
         }
 
         normalize_music_roots(&mut config);
-        config.bind_addr = normalize_bind_addr(legacy_bind_addr);
+        config.bind_addr = normalize_bind_addr(config.bind_addr.take());
         validate_ports(config.port, config.admin_port, config.quic_port).map_err(ConfigError::InvalidPorts)?;
         validate_backup_limits(&config).map_err(ConfigError::InvalidBackupLimits)?;
         validate_download_limits(&config).map_err(ConfigError::InvalidResources)?;
@@ -422,6 +337,7 @@ pub fn load_or_create_config(path: &Path) -> Result<(ServerConfig, bool), Config
         config.admin_bind_addr = parse_admin_bind_addr(&config.admin_bind_addr)
             .map_err(ConfigError::InvalidAdminBind)?
             .to_string();
+
         return Ok((config, false));
     }
 
@@ -451,7 +367,6 @@ pub fn save_config(path: &Path, config: &ServerConfig) -> Result<(), ConfigError
 }
 
 pub(crate) fn normalize_music_roots(config: &mut ServerConfig) {
-    let legacy = config.music_root.trim().to_string();
     let mut roots = Vec::new();
     for root in std::mem::take(&mut config.music_roots) {
         let path = root.path.trim();
@@ -462,13 +377,6 @@ pub(crate) fn normalize_music_roots(config: &mut ServerConfig) {
         roots.push(MusicRootConfig {
             id: root.id.trim().to_string(),
             path: path.to_string(),
-        });
-    }
-
-    if roots.is_empty() && !legacy.is_empty() {
-        roots.push(MusicRootConfig {
-            id: String::new(),
-            path: legacy.clone(),
         });
     }
 
@@ -495,13 +403,6 @@ pub(crate) fn normalize_music_roots(config: &mut ServerConfig) {
     }
 
     config.music_roots = roots;
-    config.music_root = config
-        .music_roots
-        .iter()
-        .find(|root| root.id.is_empty())
-        .or_else(|| config.music_roots.first())
-        .map(|root| root.path.clone())
-        .unwrap_or_default();
 }
 
 pub(crate) fn new_music_root_id() -> String {
@@ -534,19 +435,6 @@ pub fn resolve_music_roots(config_path: &Path, roots: &[MusicRootConfig]) -> Vec
     }
 
     out
-}
-
-pub fn resolve_music_root(config_path: &Path, value: &str) -> Option<PathBuf> {
-    let trimmed = value.trim();
-    if trimmed.is_empty() {
-        None
-    } else {
-        Some(resolve_path(config_path, trimmed))
-    }
-}
-
-fn parse_port(value: &str) -> Option<u16> {
-    split_bind_addr(value).1
 }
 
 fn source_id_suffix() -> u128 {
@@ -618,7 +506,7 @@ fn format_bind_target(host: &str, port: u16) -> String {
 #[cfg(test)]
 mod tests {
     use super::{
-        bind_target, load_or_create_config, normalize_music_roots, parse_port, save_config, session_lifetime, split_bind_addr, validate_ports,
+        bind_target, load_or_create_config, normalize_music_roots, save_config, session_lifetime, split_bind_addr, validate_ports,
         ConfigError, MusicRootConfig, ServerConfig, StartupSettings,
     };
 
@@ -714,7 +602,7 @@ mod tests {
 
     #[test]
     fn download_limits_default_safely_and_reject_invalid_or_overflowing_budgets() {
-        let mut config: ServerConfig = serde_yaml::from_str("music_root: ''\n").unwrap();
+        let mut config: ServerConfig = serde_yaml::from_str("{}").unwrap();
         assert_eq!(config.download_cache_max_mib, 1024);
         assert_eq!(config.download_file_max_mib, 256);
         assert!(super::validate_download_limits(&config).is_ok());
@@ -728,7 +616,7 @@ mod tests {
 
     #[test]
     fn metadata_backup_limits_default_and_roundtrip_without_changing_legacy_configs() {
-        let legacy: ServerConfig = serde_yaml::from_str("music_root: ''\n").unwrap();
+        let legacy: ServerConfig = serde_yaml::from_str("{}").unwrap();
         assert_eq!(legacy.metadata_backup_max_archive_mib, 16 * 1024);
         assert_eq!(legacy.metadata_backup_max_expanded_mib, 32 * 1024);
         assert_eq!(legacy.metadata_backup_max_manifest_mib, 1024);
@@ -867,14 +755,8 @@ mod tests {
     }
 
     #[test]
-    fn parse_legacy_ipv4_bind_addr() {
-        assert_eq!(parse_port("127.0.0.1:9000"), Some(9000));
+    fn bind_addr_keeps_only_the_host() {
         assert_eq!(split_bind_addr("127.0.0.1:9000").0.as_deref(), Some("127.0.0.1"));
-    }
-
-    #[test]
-    fn parse_legacy_ipv6_bind_addr() {
-        assert_eq!(parse_port("[::1]:9000"), Some(9000));
         assert_eq!(split_bind_addr("[::1]:9000").0.as_deref(), Some("::1"));
     }
 
@@ -886,22 +768,6 @@ mod tests {
     #[test]
     fn bind_target_defaults_to_all_interfaces() {
         assert_eq!(bind_target(None, 3000), "0.0.0.0:3000");
-    }
-
-    #[test]
-    fn normalize_music_roots_migrates_legacy_root_when_list_is_empty() {
-        let mut config = ServerConfig {
-            music_root: "D:/music".to_string(),
-            music_roots: Vec::new(),
-            ..ServerConfig::default()
-        };
-
-        normalize_music_roots(&mut config);
-
-        assert_eq!(config.music_roots.len(), 1);
-        assert_eq!(config.music_roots[0].id, "");
-        assert_eq!(config.music_roots[0].path, "D:/music");
-        assert_eq!(config.music_root, "D:/music");
     }
 
     #[test]
@@ -934,6 +800,5 @@ mod tests {
         assert!(!config.music_roots[1].id.is_empty());
         assert_eq!(config.music_roots[2].id, "dup");
         assert_ne!(config.music_roots[3].id, "dup");
-        assert_eq!(config.music_root, "D:/music");
     }
 }

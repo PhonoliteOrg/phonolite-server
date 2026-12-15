@@ -49,7 +49,6 @@ pub(super) fn preserve_enrichment(
     live: &redb::WriteTransaction,
     local_artists: &[SourceRecord<Artist>],
     local_albums: &[SourceRecord<Album>],
-    preserve_album_artists: bool,
     resolutions: &HashMap<String, ArtistCredits>,
     cancellation: &std::sync::Arc<AtomicBool>,
 ) -> Result<InvalidatedSources, LibraryError> {
@@ -120,23 +119,17 @@ pub(super) fn preserve_enrichment(
             .get(id.as_str())?
             .map(|value| decode_value::<Album>(value.value()))
             .transpose()?;
-        let same_query_identity = baseline.as_ref().map_or_else(
-            || {
-                // Legacy catalogs lack the prior local artist credits. The
-                // current local primary must still be one of the old credits.
-                same_album_title_year(incoming, &existing) && existing.all_artist_ids().contains(&incoming.artist_id)
-            },
-            |old| {
-                same_album_title_year(incoming, old)
-                    && incoming.artist_id == old.artist_id
-                    && incoming.artist_ids == old.artist_ids
-                    && incoming
-                        .artist_names
-                        .iter()
-                        .map(|name| artist_identity_key(name))
-                        .eq(old.artist_names.iter().map(|name| artist_identity_key(name)))
-            },
-        );
+        // Every scan saves a local copy of each album, so one without a copy is treated as changed.
+        let same_query_identity = baseline.as_ref().is_some_and(|old| {
+            same_album_title_year(incoming, old)
+                && incoming.artist_id == old.artist_id
+                && incoming.artist_ids == old.artist_ids
+                && incoming
+                    .artist_names
+                    .iter()
+                    .map(|name| artist_identity_key(name))
+                    .eq(old.artist_names.iter().map(|name| artist_identity_key(name)))
+        });
         let repaired_display = if !same_query_identity && baseline.as_ref().is_some_and(|old| same_album_title_year(incoming, old)) {
             match (previous_credits.get(id.as_str())?, current_credits.get(id.as_str())?) {
                 (Some(previous), Some(current)) => {
@@ -184,8 +177,8 @@ pub(super) fn preserve_enrichment(
             library.update_album_enrichment(id, summary, &genres, true)?;
         }
 
-        if !preserve_album_artists || repaired_display {
-            // Rebuild old album associations from source billing once, while
+        if repaired_display {
+            // Rebuild album associations from source billing, while
             // preserving descriptions, artwork, media IDs and download links.
             invalidated.album_artists.insert(id.clone());
             continue;

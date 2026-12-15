@@ -8,7 +8,7 @@ use redb::{ReadableTable, TableDefinition};
 use serde::{Deserialize, Serialize};
 use time::{Date, Month, OffsetDateTime};
 
-use super::migrations::{rebuild_genre_durations, rebuild_primary_artist_durations, reporting_genres, stored_period_user};
+use super::migrations::{rebuild_genre_durations, reporting_genres, stored_period_user};
 use super::store::{stats_key, StatsError, StatsStore, UserPeriodStats};
 use super::*;
 
@@ -21,8 +21,6 @@ pub(super) const PREFERENCES: TableDefinition<&str, &[u8]> = TableDefinition::ne
 pub(super) const TRACK_METADATA: TableDefinition<&str, &[u8]> = TableDefinition::new("listening_tracks_v1");
 pub(super) const ARTIST_METADATA: TableDefinition<&str, &[u8]> = TableDefinition::new("listening_artists_v1");
 pub(super) const GENRE_METADATA: TableDefinition<&str, &[u8]> = TableDefinition::new("listening_genre_metadata_v1");
-const GENRE_DURATION_POLICY: &str = "genre_duration_policy_v2";
-const PRIMARY_ARTIST_POLICY: &str = "primary_artist_policy_v2";
 pub(super) const GENRE_MIGRATION_CACHE_LIMIT: usize = 512;
 pub const MAX_EVENT_BATCH: usize = 200;
 
@@ -216,21 +214,6 @@ impl StatsStore {
             txn.open_table(TRACK_METADATA)?;
             txn.open_table(ARTIST_METADATA)?;
             txn.open_table(GENRE_METADATA)?;
-            if meta.get(GENRE_DURATION_POLICY)?.is_none() {
-                // Only derived genre totals change. Immutable events, account
-                // cursors, consent, and the aggregate-only legacy baseline stay
-                // intact, including on a failed or interrupted migration.
-                rebuild_genre_durations(&txn, None)?;
-                meta.insert(GENRE_DURATION_POLICY, b"2".as_slice())?;
-            }
-
-            if meta.get(PRIMARY_ARTIST_POLICY)?.is_none() {
-                // Artist credits in older snapshots can include band members
-                // and production contributors. Rebuild their derived rankings
-                // using the saved primary identity without changing history.
-                rebuild_primary_artist_durations(&txn)?;
-                meta.insert(PRIMARY_ARTIST_POLICY, b"2".as_slice())?;
-            }
         }
 
         txn.commit()?;

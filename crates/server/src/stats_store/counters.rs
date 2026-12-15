@@ -10,9 +10,9 @@ use sha2::{Digest, Sha256};
 
 use super::events::{
     account_prefix, canonical_genres, datetime, genre_duration_shares, primary_artist, scoped_key, split_duration, validate_event, validate_id,
-    AccountState, SessionState, ARTIST_METADATA, CHANGES, EVENTS, GENRE_METADATA, META, PERIODS, PREFERENCES, SESSIONS, TRACK_METADATA,
+    AccountState, ARTIST_METADATA, CHANGES, EVENTS, GENRE_METADATA, META, PERIODS, PREFERENCES, SESSIONS, TRACK_METADATA,
 };
-use super::migrations::{stored_event_user, stored_period_user};
+use super::migrations::stored_period_user;
 use super::store::{StatsError, StatsStore, UserPeriodStats};
 use super::*;
 
@@ -205,7 +205,7 @@ mod tests {
     }
 
     #[test]
-    fn legacy_migration_and_handoff_keep_totals_and_retire_old_writers() {
+    fn legacy_handoff_keeps_totals_and_retires_old_writers() {
         let fixture = Fixture::legacy();
         let store = fixture.store.as_ref().unwrap();
         let mut event = event_from_metadata(batch(1).metadata.values().next().unwrap()).unwrap();
@@ -215,20 +215,6 @@ mod tests {
         event.ended_at_ms = event.started_at_ms + 60000;
         event.listened_ms = 60000;
         store.ingest_events("user", "old", 1, &[event.clone()]).unwrap();
-        // Recreate a pre-v2 database. Migration retains its original event IDs
-        // until the old installation explicitly completes its handoff.
-        let txn = ::library::begin_write(&store.db).unwrap();
-        for definition in [ROWS, SNAPSHOTS, REVISIONS, DEVICES, STATE] {
-            let mut table = txn.open_table(definition).unwrap();
-            for item in table.drain_filter::<&str, _>(.., |_, _| true).unwrap() {
-                item.unwrap();
-            }
-        }
-
-        txn.commit().unwrap();
-
-        store.init_counters().unwrap();
-        store.init_counters().unwrap();
         assert_eq!(store.get_period("user", 2026, None).unwrap().unwrap().total_ms, 60000);
         assert_eq!(store.get_period("user", 2026, None).unwrap().unwrap().track_plays["track"], 1);
         assert_eq!(store.sync_events("user", 0, 200, true, None).unwrap().events[0].event, event);
@@ -526,60 +512,6 @@ impl StatsStore {
         let txn = ::library::begin_write(&self.db)?;
         for definition in [ROWS, SNAPSHOTS, DEVICES, REVISIONS, STATE] {
             txn.open_table(definition)?;
-        }
-
-        if txn.open_table(STATE)?.get("migrated")?.is_none() {
-            // One transaction makes interruption/restart safe. Iterate database rows;
-            // memory is independent of event count.
-            let events = txn.open_table(EVENTS)?;
-            for item in events.iter()? {
-                let (key, value) = item?;
-                let user = stored_event_user(key.value())?;
-                let event: ListeningEvent = serde_json::from_slice(value.value())?;
-                add_legacy(&txn, user, &event, false)?;
-            }
-
-            drop(events);
-            let sessions = txn.open_table(SESSIONS)?;
-            for item in sessions.iter()? {
-                let (key, value) = item?;
-                let session: SessionState = serde_json::from_slice(value.value())?;
-                if !session.qualified {
-                    continue;
-                }
-
-                let fields: Vec<Value> = serde_json::from_str(&session.metadata)?;
-                let mut value = json!({"track_id":session.track_id,"track_duration_ms":session.track_duration_ms});
-                for (key, index) in [
-                    ("title", 0),
-                    ("artist_id", 1),
-                    ("artist_name", 2),
-                    ("album_id", 3),
-                    ("album_title", 4),
-                    ("artists", 5),
-                    ("genres", 6),
-                ] {
-                    value[key] = fields[index].clone();
-                }
-
-                let at = datetime(session.started_at_ms)?;
-                add(
-                    &txn,
-                    stored_event_user(key.value())?,
-                    &value,
-                    &Contribution {
-                        year: at.year(),
-                        month: at.month() as u8,
-                        metadata_id: digest(&value)?,
-                        listened_ms: 0,
-                        plays: 1,
-                        genre_ms: BTreeMap::new(),
-                    },
-                )?;
-            }
-
-            drop(sessions);
-            txn.open_table(STATE)?.insert("migrated", &b"1"[..])?;
         }
 
         txn.commit()?;

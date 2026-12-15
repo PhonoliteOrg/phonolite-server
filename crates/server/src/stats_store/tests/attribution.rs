@@ -2,117 +2,6 @@ use super::*;
 use crate::stats_store::store::STATS_TABLE;
 
 #[test]
-fn primary_artist_migration_preserves_history_and_rebuilds_scoped_rankings_once() {
-    let fixture = Fixture::new();
-    let user = "u:sér";
-    let mut band = event("band", "band-session", 1_735_689_599_995, 30_005);
-    band.session_started_at_ms = band.started_at_ms;
-    band.artist_id = "jamiroquai".into();
-    band.artist_name = "Jamiroquai, Jason Kay".into();
-    band.artists = vec![
-        ListeningArtist {
-            id: "jamiroquai".into(),
-            name: "Jamiroquai".into(),
-        },
-        ListeningArtist {
-            id: "jason-kay".into(),
-            name: "Jason Kay".into(),
-        },
-    ];
-    fixture.store.ingest_events(user, "desktop", 1, &[band.clone()]).unwrap();
-    let mut other = band;
-    other.artist_id = "in-flames".into();
-    other.artist_name = "In Flames".into();
-    fixture.store.ingest_events("other", "desktop", 1, &[other]).unwrap();
-    fixture
-        .store
-        .set_device_preference(
-            user,
-            DevicePreference {
-                device_id: "desktop".into(),
-                enabled: false,
-                revision: 5,
-            },
-        )
-        .unwrap();
-    let expected_periods: HashMap<String, serde_json::Value> = table_contents(&fixture.store, PERIODS)
-        .into_iter()
-        .map(|(key, bytes)| (key, serde_json::from_slice(&bytes).unwrap()))
-        .collect();
-    let txn = ::library::begin_write(&fixture.store.db).unwrap();
-
-    {
-        let mut meta = txn.open_table(META).unwrap();
-        meta.remove(PRIMARY_ARTIST_POLICY).unwrap();
-        let mut periods = txn.open_table(PERIODS).unwrap();
-        for (key, value) in &expected_periods {
-            let mut stats: UserPeriodStats = serde_json::from_value(value.clone()).unwrap();
-            stats.artist_ms.insert("jason-kay".into(), stats.total_ms);
-            stats.artist_ms.insert("stale-credit".into(), 999_999);
-            let bytes = serde_json::to_vec(&stats).unwrap();
-            periods.insert(key.as_str(), bytes.as_slice()).unwrap();
-        }
-
-        let mut artists = txn.open_table(ARTIST_METADATA).unwrap();
-        artists
-            .insert(scoped_key(user, "jamiroquai").as_str(), b"Jamiroquai, Jason Kay".as_slice())
-            .unwrap();
-        artists
-            .insert(scoped_key(user, "legacy-artist").as_str(), b"Legacy Artist".as_slice())
-            .unwrap();
-        let mut legacy = txn.open_table(STATS_TABLE).unwrap();
-        let baseline = UserPeriodStats {
-            total_ms: 60_000,
-            artist_ms: HashMap::from([("legacy-artist".into(), 60_000)]),
-            ..Default::default()
-        };
-        let bytes = bincode::serialize(&baseline).unwrap();
-        legacy.insert(stats_key(user, 2025, None).as_str(), bytes.as_slice()).unwrap();
-    }
-
-    txn.commit().unwrap();
-
-    let immutable_tables = [EVENTS, CHANGES, SESSIONS, TRACK_METADATA, PREFERENCES, STATS_TABLE];
-    let immutable_before: Vec<_> = immutable_tables.iter().map(|table| table_contents(&fixture.store, *table)).collect();
-    let meta_before = table_contents(&fixture.store, META);
-    fixture.store.init_ledger().unwrap();
-    let actual_periods: HashMap<String, serde_json::Value> = table_contents(&fixture.store, PERIODS)
-        .into_iter()
-        .map(|(key, bytes)| (key, serde_json::from_slice(&bytes).unwrap()))
-        .collect();
-    assert_eq!(actual_periods, expected_periods);
-    for (table, before) in immutable_tables.iter().zip(immutable_before) {
-        assert_eq!(table_contents(&fixture.store, *table), before);
-    }
-
-    let meta_after: Vec<_> = table_contents(&fixture.store, META)
-        .into_iter()
-        .filter(|(key, _)| key != PRIMARY_ARTIST_POLICY)
-        .collect();
-    assert_eq!(meta_after, meta_before);
-    assert_eq!(fixture.store.artist_snapshot(user, "jamiroquai").unwrap(), Some("Jamiroquai".into()));
-    assert_eq!(
-        fixture.store.artist_snapshot(user, "legacy-artist").unwrap(),
-        Some("Legacy Artist".into())
-    );
-    let combined = fixture.store.get_period(user, 2025, None).unwrap().unwrap();
-    assert_eq!(combined.total_ms, 90_000);
-    assert_eq!(combined.artist_ms["jamiroquai"], 30_000);
-    assert_eq!(combined.artist_ms["legacy-artist"], 60_000);
-    assert!(!combined.artist_ms.contains_key("jason-kay"));
-    assert_eq!(
-        fixture.store.get_ledger_period("other", 2025, None).unwrap().unwrap().artist_ms,
-        HashMap::from([("in-flames".into(), 30_000)])
-    );
-    let periods_after = table_contents(&fixture.store, PERIODS);
-    let artists_after = table_contents(&fixture.store, ARTIST_METADATA);
-    fixture.store.init_ledger().unwrap();
-    assert_eq!(table_contents(&fixture.store, PERIODS), periods_after);
-    assert_eq!(table_contents(&fixture.store, ARTIST_METADATA), artists_after);
-    cleanup(fixture);
-}
-
-#[test]
 fn catalog_genres_reclassify_saved_history_without_changing_raw_events_or_other_accounts() {
     let fixture = Fixture::new();
     let mut song = event("song", "session", 1_735_689_599_995, 30_005);
@@ -189,15 +78,6 @@ fn catalog_genres_reclassify_saved_history_without_changing_raw_events_or_other_
     assert_eq!(current.genre_ms["Electronic"], 10_333);
     assert_eq!(current.genre_ms["Funk"], 10_333);
     assert_eq!(current.genre_ms.values().sum::<u64>(), current.total_ms);
-
-    let txn = ::library::begin_write(&fixture.store.db).unwrap();
-    txn.open_table(META).unwrap().remove(GENRE_DURATION_POLICY).unwrap();
-
-    txn.commit().unwrap();
-
-    fixture.store.init_ledger().unwrap();
-    let rebuilt = fixture.store.get_ledger_period("u", 2025, None).unwrap().unwrap();
-    assert_eq!(rebuilt.genre_ms, current.genre_ms);
     cleanup(fixture);
 }
 
@@ -302,97 +182,7 @@ fn genre_cumulative_shares_telescope_for_every_chunk_and_empty_tags() {
 }
 
 #[test]
-fn genre_migration_rebuilds_only_derived_genres_once_and_preserves_legacy() {
-    let fixture = Fixture::new();
-    let user = "u:sér";
-    let mut tagged = event("tagged", "session", 1_735_689_599_999, 5);
-    tagged.session_started_at_ms = tagged.started_at_ms;
-    tagged.genres = vec!["Rock".into(), "Acid Jazz".into(), "Pop".into()];
-    fixture.store.ingest_events(user, "desktop", 1, &[tagged]).unwrap();
-    fixture
-        .store
-        .ingest_events("other", "desktop", 1, &[event("other", "other-session", 1_735_689_600_000, 30_000)])
-        .unwrap();
-    fixture
-        .store
-        .set_device_preference(
-            user,
-            DevicePreference {
-                device_id: "desktop".into(),
-                enabled: false,
-                revision: 3,
-            },
-        )
-        .unwrap();
-    let before = fixture.store.get_ledger_period(user, 2025, None).unwrap().unwrap();
-    let txn = ::library::begin_write(&fixture.store.db).unwrap();
-
-    {
-        let mut meta = txn.open_table(META).unwrap();
-        meta.remove(GENRE_DURATION_POLICY).unwrap();
-        let mut periods = txn.open_table(PERIODS).unwrap();
-        let entries: Vec<_> = periods
-            .iter()
-            .unwrap()
-            .map(|item| {
-                let (key, value) = item.unwrap();
-                let mut stats: UserPeriodStats = serde_json::from_slice(value.value()).unwrap();
-                stats.genre_ms = HashMap::from([("Rock".into(), stats.total_ms), ("Pop".into(), stats.total_ms), ("Stale".into(), 50)]);
-                (key.value().to_owned(), serde_json::to_vec(&stats).unwrap())
-            })
-            .collect();
-        for (key, bytes) in entries {
-            periods.insert(key.as_str(), bytes.as_slice()).unwrap();
-        }
-
-        let mut legacy = txn.open_table(STATS_TABLE).unwrap();
-        let baseline = UserPeriodStats {
-            total_ms: 60_000,
-            genre_ms: HashMap::from([("Legacy Rock".into(), 60_000)]),
-            ..Default::default()
-        };
-        let bytes = bincode::serialize(&baseline).unwrap();
-        legacy.insert(stats_key(user, 2025, None).as_str(), bytes.as_slice()).unwrap();
-    }
-
-    txn.commit().unwrap();
-
-    let immutable_tables = [EVENTS, CHANGES, SESSIONS, TRACK_METADATA, ARTIST_METADATA, PREFERENCES, STATS_TABLE];
-    let immutable_before: Vec<_> = immutable_tables.iter().map(|table| table_contents(&fixture.store, *table)).collect();
-    let meta_before = table_contents(&fixture.store, META);
-    fixture.store.init_ledger().unwrap();
-    let after = fixture.store.get_ledger_period(user, 2025, None).unwrap().unwrap();
-    assert_eq!(after.total_ms, before.total_ms);
-    assert_eq!(after.track_ms, before.track_ms);
-    assert_eq!(after.artist_ms, before.artist_ms);
-    assert_eq!(after.track_plays, before.track_plays);
-    assert_eq!(after.genre_ms, before.genre_ms);
-    for (table, expected) in immutable_tables.iter().zip(immutable_before) {
-        assert_eq!(table_contents(&fixture.store, *table), expected);
-    }
-
-    let meta_after: Vec<_> = table_contents(&fixture.store, META)
-        .into_iter()
-        .filter(|(key, _)| key != GENRE_DURATION_POLICY)
-        .collect();
-    assert_eq!(meta_after, meta_before);
-    let combined = fixture.store.get_period(user, 2025, None).unwrap().unwrap();
-    assert_eq!(combined.total_ms, 60_004);
-    assert_eq!(combined.genre_ms["Legacy Rock"], 60_000);
-    assert_eq!(combined.genre_ms["Pop"], 2);
-    assert!(!combined.genre_ms.contains_key("Stale"));
-    assert_eq!(
-        fixture.store.get_period("other", 2025, None).unwrap().unwrap().genre_ms,
-        HashMap::from([("Rock".into(), 30_000)])
-    );
-    let periods_after = table_contents(&fixture.store, PERIODS);
-    fixture.store.init_ledger().unwrap();
-    assert_eq!(table_contents(&fixture.store, PERIODS), periods_after);
-    cleanup(fixture);
-}
-
-#[test]
-fn derived_migrations_flush_bounded_batches_and_reload_revisited_periods() {
+fn catalog_genre_repair_flushes_bounded_batches_and_reloads_revisited_periods() {
     let fixture = Fixture::new();
     for user in ["user-a", "user:b"] {
         let mut history = Vec::new();
@@ -431,32 +221,6 @@ fn derived_migrations_flush_bounded_batches_and_reload_revisited_periods() {
         .collect();
     assert!(expected.len() > GENRE_MIGRATION_CACHE_LIMIT * 2);
     let immutable_events = table_contents(&fixture.store, EVENTS);
-    let txn = ::library::begin_write(&fixture.store.db).unwrap();
-
-    {
-        let mut meta = txn.open_table(META).unwrap();
-        meta.remove(GENRE_DURATION_POLICY).unwrap();
-        meta.remove(PRIMARY_ARTIST_POLICY).unwrap();
-        let mut periods = txn.open_table(PERIODS).unwrap();
-        for (key, value) in &expected {
-            let mut stats: UserPeriodStats = serde_json::from_value(value.clone()).unwrap();
-            stats.genre_ms = HashMap::from([("Stale".into(), u64::MAX)]);
-            stats.artist_ms = HashMap::from([("Stale credit".into(), u64::MAX)]);
-            let bytes = serde_json::to_vec(&stats).unwrap();
-            periods.insert(key.as_str(), bytes.as_slice()).unwrap();
-        }
-    }
-
-    txn.commit().unwrap();
-
-    fixture.store.init_ledger().unwrap();
-    let actual: HashMap<String, serde_json::Value> = table_contents(&fixture.store, PERIODS)
-        .into_iter()
-        .map(|(key, bytes)| (key, serde_json::from_slice(&bytes).unwrap()))
-        .collect();
-
-    assert_eq!(actual, expected);
-    assert_eq!(table_contents(&fixture.store, EVENTS), immutable_events);
     for user in ["user-a", "user:b"] {
         let earliest = fixture.store.get_ledger_period(user, 1970, Some(1)).unwrap().unwrap();
         assert_eq!(earliest.total_ms, 120_010);

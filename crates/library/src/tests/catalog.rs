@@ -62,62 +62,6 @@ fn original_codec_discriminants_and_api_names_remain_stable() {
 }
 
 #[test]
-fn audio_format_upgrade_reparses_unchanged_files_once() {
-    use common::Codec;
-    use redb::{TableDefinition, TableError};
-
-    use crate::storage::{encode_value, META_TABLE, TRACKS_TABLE};
-
-    let workspace = TestWorkspace::new("audio-format-upgrade");
-    let path = workspace.path("root/Artist/Album/Song.m4a");
-    workspace.write_audio("root/Artist/Album/Song.m4a");
-    let bytes = fs::read(PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../server/tests/fixtures/formats/alac.m4a")).unwrap();
-    fs::write(&path, &bytes).unwrap();
-    let library = workspace.load_library(&[("", "root")]);
-    let mut track = library.list_tracks(None, 10, 0).unwrap().0.remove(0);
-    track.codec = Codec::Mp3;
-    let mut stale_tags = metadata::read_tags(&path).unwrap();
-    stale_tags.codec = Some(Codec::Mp3);
-    let properties = fs::metadata(&path).unwrap();
-    let stale_cache = bincode::serialize(&(properties.len(), properties.modified().ok(), stale_tags)).unwrap();
-    let db = library.db();
-    let write = db.begin_write().unwrap();
-
-    {
-        write
-            .open_table(TRACKS_TABLE)
-            .unwrap()
-            .insert(track.id.as_str(), encode_value(&track).unwrap().as_slice())
-            .unwrap();
-        write.open_table(META_TABLE).unwrap().remove("audio_format_policy").unwrap();
-        write
-            .open_table(TableDefinition::<&str, &[u8]>::new("file_tags_v5"))
-            .unwrap()
-            .insert(path.to_string_lossy().as_ref(), stale_cache.as_slice())
-            .unwrap();
-        write
-            .open_table(TableDefinition::<&str, &[u8]>::new("file_tags_v4"))
-            .unwrap()
-            .insert("legacy-cache", b"old schema".as_slice())
-            .unwrap();
-    }
-
-    write.commit().unwrap();
-
-    let (recovered, scanned) = Library::load_or_scan_with_db(library.roots().to_vec(), db.clone()).unwrap();
-    assert!(scanned, "the unchanged manifest must not hide new codec support");
-    assert_eq!(recovered.get_track(&track.id).unwrap().unwrap().codec, Codec::Alac);
-    let read = db.begin_read().unwrap();
-    assert!(matches!(
-        read.open_table(TableDefinition::<&str, &[u8]>::new("file_tags_v4")),
-        Err(TableError::TableDoesNotExist(_))
-    ));
-    drop(read);
-    let (_, scanned_again) = Library::load_or_scan_with_db(library.roots().to_vec(), db).unwrap();
-    assert!(!scanned_again, "format recovery only runs once");
-}
-
-#[test]
 fn album_metadata_counts_only_complete_stored_records_and_survives_reload_and_rescans() {
     let workspace = TestWorkspace::new("metadata-counts");
     workspace.write_audio("root/Artist/First/One.mp3");

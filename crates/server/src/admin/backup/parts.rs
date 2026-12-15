@@ -132,7 +132,7 @@ pub(super) fn inspect(file: &mut File, limits: Limits) -> Result<Option<Header>,
     file.read_exact(&mut magic).map_err(|_| "Truncated backup header.")?;
 
     if magic != MAGIC {
-        if magic == super::MAGIC || magic == b"PHONOLITE-METADATA\x02\n" {
+        if magic == b"PHONOLITE-METADATA\x02\n" {
             file.rewind().map_err(|e| e.to_string())?;
             return Ok(None);
         }
