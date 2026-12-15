@@ -622,6 +622,9 @@ fn start_processing(
                     let _ = state
                         .activity
                         .add_activity("Metadata backup restored; unmatched records retained for future scans.");
+                    if report.restored_track_vectors > 0 {
+                        state.vibe.vectors_restored();
+                    }
                 }
 
                 state.backup_jobs.with(&id, |job| {

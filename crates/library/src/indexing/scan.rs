@@ -474,7 +474,8 @@ fn scan_locked_detailed(
         if !catalogs.is_empty() {
             let restore = crate::begin_write_cancellable(&staged, cancellation)?;
             replace_source_records(&restore, LOCAL_ALBUMS, &local_albums, cancellation)?;
-            crate::backup::apply(&restore, &catalogs)?;
+            // Publishing copies only the catalogue tables below, so vectors written here would be lost.
+            crate::backup::apply(&restore, &catalogs, crate::backup::Vectors::Keep)?;
             restore.commit_cancellable(cancellation)?;
         }
     }

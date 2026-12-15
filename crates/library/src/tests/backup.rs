@@ -251,3 +251,87 @@ fn metadata_backup_restores_verified_credit_repairs_through_the_regular_catalog_
     );
     assert_eq!(library.restore_metadata(&backup).unwrap().restored_credit_resolutions, 0);
 }
+
+fn saved_vectors(file_stamp: u32, seed: i8) -> crate::StoredTrackVectors {
+    crate::StoredTrackVectors {
+        model: 1,
+        file_stamp,
+        record: crate::TrackVectorRecord::Vectors {
+            opening: [seed; crate::TRACK_VECTOR_LENGTH],
+            body: std::array::from_fn(|index| if index % 2 == 0 { -127 } else { 127 }),
+        },
+    }
+}
+
+/// The backup as its file carries it, so the hex encoding is part of every assertion.
+fn through_json(backup: &[crate::backup::CatalogBackup]) -> Vec<crate::backup::CatalogBackup> {
+    serde_json::from_slice(&serde_json::to_vec(backup).unwrap()).unwrap()
+}
+
+#[test]
+fn metadata_backup_restores_vibe_vectors_to_the_same_file_without_replacing_current_ones() {
+    let source = TestWorkspace::new("backup-vectors-source");
+    write_backup_track(&source, "old/Portable Artist/Portable Release/One.flac");
+    let old = source.load_library(&[("old-root", "old")]);
+    let entry = old.track_vector_entries().unwrap().remove(0);
+    let saved = saved_vectors(crate::file_stamp(entry.file_size), -3);
+    old.put_track_vectors(&[(entry.track_id.clone(), saved.clone())]).unwrap();
+    let backup = through_json(&old.export_metadata().unwrap());
+    assert_eq!(backup[0].albums[0].tracks[0].vibe_vectors.as_ref(), Some(&saved));
+
+    let target = TestWorkspace::new("backup-vectors-moved");
+    write_backup_track(&target, "new/renamed artist/renamed folder/renamed file.flac");
+    let library = target.load_library(&[("new-root", "new")]);
+    let track_id = library.track_vector_entries().unwrap().remove(0).track_id;
+    assert_eq!(library.preview_metadata(&backup).unwrap().restored_track_vectors, 1);
+    assert_eq!(library.track_vectors(&track_id).unwrap(), None, "preview must not write vectors");
+    assert_eq!(library.restore_metadata(&backup).unwrap().restored_track_vectors, 1);
+    assert_eq!(library.track_vectors(&track_id).unwrap(), Some(saved.clone()));
+    assert_eq!(library.restore_metadata(&backup).unwrap().restored_track_vectors, 0);
+
+    // The track's own row for its current file wins over the backup.
+    let own = saved_vectors(saved.file_stamp, 9);
+    library.put_track_vectors(&[(track_id.clone(), own.clone())]).unwrap();
+    assert_eq!(library.restore_metadata(&backup).unwrap().restored_track_vectors, 0);
+    assert_eq!(library.track_vectors(&track_id).unwrap(), Some(own));
+
+    // Vectors saved for a file of another size are never applied.
+    let other = TestWorkspace::new("backup-vectors-other-file");
+    write_backup_track(&other, "new/One.flac");
+    let fresh = other.load_library(&[("new-root", "new")]);
+    let mut changed = backup.clone();
+    changed[0].albums[0].tracks[0].vibe_vectors.as_mut().unwrap().file_stamp ^= 1;
+    assert_eq!(fresh.restore_metadata(&changed).unwrap().restored_track_vectors, 0);
+    assert_eq!(fresh.track_vectors(&fresh.track_vector_entries().unwrap()[0].track_id).unwrap(), None);
+}
+
+#[test]
+fn metadata_backup_leaves_out_unreadable_and_stale_vectors_and_tolerates_damaged_ones() {
+    let workspace = TestWorkspace::new("backup-vectors-excluded");
+    write_backup_track(&workspace, "music/Portable Artist/Portable Release/One.flac");
+    let library = workspace.load_library(&[("root", "music")]);
+    let entry = library.track_vector_entries().unwrap().remove(0);
+    let stamp = crate::file_stamp(entry.file_size);
+    let exported = |row: crate::StoredTrackVectors| {
+        library.put_track_vectors(&[(entry.track_id.clone(), row)]).unwrap();
+        through_json(&library.export_metadata().unwrap())[0].albums[0].tracks[0]
+            .vibe_vectors
+            .clone()
+    };
+    let unreadable = crate::StoredTrackVectors {
+        model: 1,
+        file_stamp: stamp,
+        record: crate::TrackVectorRecord::Unreadable,
+    };
+    assert_eq!(exported(unreadable), None);
+    assert_eq!(exported(saved_vectors(stamp ^ 1, 4)), None);
+    assert!(exported(saved_vectors(stamp, 4)).is_some());
+
+    let mut value = serde_json::to_value(library.export_metadata().unwrap()).unwrap();
+    value[0]["albums"][0]["tracks"][0]["vibe_vectors"] = "not hex".into();
+    let damaged: Vec<crate::backup::CatalogBackup> = serde_json::from_value(value.clone()).unwrap();
+    assert!(damaged[0].albums[0].tracks[0].vibe_vectors.is_none());
+    value[0]["albums"][0]["tracks"][0].as_object_mut().unwrap().remove("vibe_vectors");
+    let older: Vec<crate::backup::CatalogBackup> = serde_json::from_value(value).unwrap();
+    assert!(older[0].albums[0].tracks[0].vibe_vectors.is_none(), "backups made before VIBE still read");
+}

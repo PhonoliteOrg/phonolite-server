@@ -10,7 +10,7 @@ use serde::{de::DeserializeOwned, Deserialize, Serialize};
 use crate::credits::{display_credit_key, resolve_display_credit, DISPLAY_CREDIT_RESOLUTIONS};
 use crate::indexing::LOCAL_ALBUMS;
 use crate::storage::*;
-use crate::{AlbumSourceIdentity, Library, LibraryError};
+use crate::{file_stamp, AlbumSourceIdentity, Library, LibraryError, StoredTrackVectors, TrackVectorRecord};
 
 const RETAINED: TableDefinition<&str, &[u8]> = TableDefinition::new("metadata_backups_v1");
 
@@ -35,6 +35,9 @@ pub struct BackupAlbum {
 pub struct BackupTrack {
     pub track: Track,
     pub credits: ArtistCredits,
+    /// The VIBE vectors stored for this exact file. Backups made before VIBE have none.
+    #[serde(default, skip_serializing_if = "Option::is_none", with = "crate::track_vectors::hex_row")]
+    pub vibe_vectors: Option<StoredTrackVectors>,
 }
 
 #[derive(Clone, Debug, Default, Serialize)]
@@ -49,6 +52,8 @@ pub struct RestoreReport {
     pub updated_tracks: usize,
     pub library_albums_without_backup: usize,
     pub restored_credit_resolutions: usize,
+    /// Tracks given back their VIBE vectors, which they would otherwise have to compute again.
+    pub restored_track_vectors: usize,
     pub warnings: Vec<String>,
 }
 
@@ -111,7 +116,7 @@ impl Library {
         let write = crate::begin_write_cancellable(&self.db, &self.cancellation)?;
         // Dropping the transaction rolls back every proposed field change.
         let count = import_resolutions(&write, catalogs)?;
-        let mut report = apply(&write, catalogs)?;
+        let mut report = apply(&write, catalogs, Vectors::Restore)?;
         report.restored_credit_resolutions = count;
 
         Ok(report)
@@ -126,11 +131,25 @@ impl Library {
         let local = records::<Album>(&read, LOCAL_ALBUMS)?;
         let album_credits = records::<ArtistCredits>(&read, ALBUM_CREDITS_TABLE)?;
         let track_credits = records::<ArtistCredits>(&read, TRACK_CREDITS_TABLE)?;
+        let vectors = match read.open_table(TRACK_VECTORS_TABLE) {
+            Ok(table) => Some(table),
+            Err(TableError::TableDoesNotExist(_)) => None,
+            Err(err) => return Err(err.into()),
+        };
         let mut tracks: HashMap<String, Vec<BackupTrack>> = HashMap::new();
         for (id, track) in records::<Track>(&read, TRACKS_TABLE)? {
+            // Only vectors for the file as it is now; an unreadable file is worth another try elsewhere.
+            let vibe_vectors = match &vectors {
+                Some(table) => table
+                    .get(id.as_str())?
+                    .and_then(|row| StoredTrackVectors::decode(row.value()))
+                    .filter(|row| row.file_stamp == file_stamp(track.file_size) && matches!(row.record, TrackVectorRecord::Vectors { .. })),
+                None => None,
+            };
             tracks.entry(track.album_id.clone()).or_default().push(BackupTrack {
-                track,
                 credits: track_credits.get(&id).cloned().unwrap_or_default(),
+                track,
+                vibe_vectors,
             });
         }
 
@@ -191,7 +210,7 @@ impl Library {
         }
 
         let count = import_resolutions(&write, catalogs)?;
-        let mut report = apply(&write, catalogs)?;
+        let mut report = apply(&write, catalogs, Vectors::Restore)?;
         self.check_cancelled()?;
         write.commit_cancellable(&self.cancellation)?;
         self.metadata_restored();
@@ -218,7 +237,7 @@ impl Library {
                     // committed operation into an apparent failed restore.
                     let refreshed = (|| {
                         let preview = crate::begin_write_cancellable(&self.db, &self.cancellation)?;
-                        apply(&preview, catalogs)
+                        apply(&preview, catalogs, Vectors::Keep)
                     })();
                     match refreshed {
                         Ok(current) => {
@@ -321,9 +340,22 @@ fn fill_genres(target: &mut Vec<String>, source: &[String]) -> bool {
     false
 }
 
+/// Whether [`apply`] writes saved VIBE vectors.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Vectors {
+    /// Give matched tracks the saved vectors for their file, where they have none of their own.
+    Restore,
+    /// Leave stored vectors alone: a staged scan catalogue, or a recount after the restore.
+    Keep,
+}
+
 /// Works on the live restore transaction or on a staged scan transaction.
-pub(super) fn apply(write: &WriteTransaction, catalogs: &[CatalogBackup]) -> Result<RestoreReport, LibraryError> {
+pub(super) fn apply(write: &WriteTransaction, catalogs: &[CatalogBackup], vectors: Vectors) -> Result<RestoreReport, LibraryError> {
     let mut report = RestoreReport::default();
+    let mut vector_rows = match vectors {
+        Vectors::Restore => Some(write.open_table(TRACK_VECTORS_TABLE)?),
+        Vectors::Keep => None,
+    };
     let mut artists = write.open_table(ARTISTS_TABLE)?;
     let mut artist_ids: HashMap<String, Vec<String>> = HashMap::new();
     for entry in artists.iter()? {
@@ -344,6 +376,7 @@ pub(super) fn apply(write: &WriteTransaction, catalogs: &[CatalogBackup]) -> Res
         by_album.entry(track.album_id.clone()).or_default().push(BackupTrack {
             track,
             credits: ArtistCredits::default(),
+            vibe_vectors: None,
         });
     }
 
@@ -446,6 +479,19 @@ pub(super) fn apply(write: &WriteTransaction, catalogs: &[CatalogBackup]) -> Res
                 if fill_genres(&mut track.genres, &source.track.genres) {
                     tracks.insert(track.id.as_str(), encode_value(&track)?.as_slice())?;
                     report.updated_tracks += 1;
+                }
+
+                // The size stamp stands in for "the same file"; a track's own current row always wins.
+                if let (Some(rows), Some(saved)) = (vector_rows.as_mut(), &source.vibe_vectors) {
+                    let stamp = file_stamp(track.file_size);
+                    let has_current = rows
+                        .get(track.id.as_str())?
+                        .and_then(|row| StoredTrackVectors::decode(row.value()))
+                        .is_some_and(|row| row.file_stamp == stamp);
+                    if saved.file_stamp == stamp && !has_current {
+                        rows.insert(track.id.as_str(), saved.encode().as_slice())?;
+                        report.restored_track_vectors += 1;
+                    }
                 }
             }
         }

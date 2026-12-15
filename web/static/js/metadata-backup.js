@@ -8,7 +8,8 @@ function describeReport(report, restored) {
     `${report.unmatched_artists} artists and ${report.unmatched_albums} albums have no library match; ${report.ambiguous_albums} albums need a clearer match. ` +
     `${restored ? "These records are retained for future scans." : "These records will be retained for future scans."} ` +
     `${report.library_albums_without_backup} library albums have no matching backup and keep their current metadata. ` +
-    `${report.restored_credit_resolutions || 0} saved artist-credit repairs ${restored ? "restored" : "available"}.` +
+    `${report.restored_credit_resolutions || 0} saved artist-credit repairs ${restored ? "restored" : "available"}. ` +
+    `${report.restored_track_vectors || 0} VIBE embeddings ${restored ? "restored" : "available"}.` +
     (report.warnings?.length ? ` ${report.warnings.join(" ")}` : "");
 }
 

@@ -2,7 +2,8 @@
 //!
 //! The server computes the vectors and this store keeps them. Scans and reindexing never clear the table, so a row
 //! outlives a rebuild of its track. Each row names the model that produced it and stamps the track's file size, so
-//! the caller can tell when a row is stale.
+//! the caller can tell when a row is stale. The metadata backup carries each readable row that matches its file, and a
+//! restore puts it back only on a file of the same size.
 //!
 //! A row is the model byte, the stamp as a little-endian `u32`, then the opening and body vectors as 72 signed bytes
 //! each. A row for a file the model could not read stops after the stamp.
@@ -56,7 +57,7 @@ pub fn file_stamp(file_size: u64) -> u32 {
 }
 
 impl StoredTrackVectors {
-    fn encode(&self) -> Vec<u8> {
+    pub(crate) fn encode(&self) -> Vec<u8> {
         let mut bytes = Vec::with_capacity(ROW_LENGTH);
         bytes.push(self.model);
         bytes.extend_from_slice(&self.file_stamp.to_le_bytes());
@@ -68,7 +69,7 @@ impl StoredTrackVectors {
     }
 
     /// `None` for a row of any other length, which the caller treats as missing and computes again.
-    fn decode(bytes: &[u8]) -> Option<Self> {
+    pub(crate) fn decode(bytes: &[u8]) -> Option<Self> {
         if bytes.len() != STAMP_LENGTH && bytes.len() != ROW_LENGTH {
             return None;
         }
@@ -208,5 +209,41 @@ impl Library {
         write.commit_cancellable(&self.cancellation)?;
 
         Ok(removed)
+    }
+}
+
+/// A row as the metadata backup carries it: the stored bytes as lowercase hex.
+///
+/// A value that is not a valid row reads as absent, so a damaged field costs that track a recompute rather than the
+/// whole restore.
+pub(crate) mod hex_row {
+    use serde::{Deserialize, Deserializer, Serializer};
+
+    use super::StoredTrackVectors;
+
+    pub(crate) fn serialize<S: Serializer>(row: &Option<StoredTrackVectors>, serializer: S) -> Result<S::Ok, S::Error> {
+        let Some(row) = row else {
+            return serializer.serialize_none();
+        };
+
+        let text = row.encode().iter().map(|byte| format!("{byte:02x}")).collect::<String>();
+        serializer.serialize_some(&text)
+    }
+
+    pub(crate) fn deserialize<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Option<StoredTrackVectors>, D::Error> {
+        let Some(text) = Option::<String>::deserialize(deserializer)? else {
+            return Ok(None);
+        };
+
+        if text.len() % 2 != 0 || !text.is_ascii() {
+            return Ok(None);
+        }
+
+        let bytes = (0..text.len())
+            .step_by(2)
+            .map(|index| u8::from_str_radix(&text[index..index + 2], 16).ok())
+            .collect::<Option<Vec<_>>>();
+
+        Ok(bytes.and_then(|bytes| StoredTrackVectors::decode(&bytes)))
     }
 }

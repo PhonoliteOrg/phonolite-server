@@ -37,6 +37,7 @@ struct IndexerState {
 
 struct RunningPass {
     id: u64,
+    kind: PassKind,
     cancel: CancellationToken,
     progress: Arc<PassProgress>,
 }
@@ -147,6 +148,7 @@ impl VibeIndexer {
         };
         guard.pass = Some(RunningPass {
             id: launch.id,
+            kind,
             cancel: launch.cancel.clone(),
             progress: Arc::clone(&launch.progress),
         });
@@ -218,6 +220,21 @@ impl VibeIndexer {
         self.inner.vectors_revision.fetch_add(1, Ordering::Release);
     }
 
+    /// Vectors were written outside a pass, by a backup restore. A running pass planned its tracks before that, so it
+    /// stops and starts again to skip the tracks that now have vectors.
+    pub(crate) fn vectors_restored(&self) {
+        self.vectors_changed();
+        let mut guard = self.inner.state.lock();
+        let Some(kind) = guard.pass.as_ref().map(|pass| pass.kind) else {
+            return;
+        };
+
+        guard.queued = guard.queued.max(Some(kind));
+        if let Some(pass) = &guard.pass {
+            pass.cancel.cancel();
+        }
+    }
+
     /// Counts from the catalogue and the stored rows, recomputed only after either changes.
     async fn summary(&self, state: &AppState) -> Option<VectorSummary> {
         let library = state.library_state.read().library.clone()?;
@@ -284,5 +301,30 @@ fn report(state: &AppState, result: &Result<(), String>, progress: &PassProgress
             tracing::warn!("VIBE indexing failed: {error}");
             let _ = state.activity.add_event("ERROR", format!("VIBE indexing failed: {error}"));
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn restored_vectors_restart_a_running_pass_of_the_same_kind() {
+        let indexer = VibeIndexer::default();
+        indexer.vectors_restored();
+        assert_eq!(indexer.vectors_revision(), 1);
+        assert!(
+            indexer.inner.state.lock().queued.is_none(),
+            "with no pass running there is nothing to restart"
+        );
+
+        let cancel = {
+            let mut guard = indexer.inner.state.lock();
+            VibeIndexer::register(&mut guard, PassKind::Manual).cancel
+        };
+        indexer.vectors_restored();
+        assert_eq!(indexer.vectors_revision(), 2);
+        assert!(cancel.is_cancelled());
+        assert_eq!(indexer.inner.state.lock().queued, Some(PassKind::Manual));
     }
 }
