@@ -31,7 +31,7 @@ and `POST /settings/vibe/stop` each answer with the same status object:
 | `running` | A pass is in progress |
 | `model_name`, `model_label` | `vibe-small-v1`, `VIBE v1` |
 | `summary` | `tracks`, `indexed`, `unreadable` and `waiting` counts, or `null` while the library is unavailable |
-| `progress` | `total`, `indexed` and `unreadable` for the running pass, or `null` |
+| `progress` | `total`, `indexed` and `unreadable` for the running pass, and `remaining_seconds` at the pace of the last five minutes (`null` until three tracks have finished), or `null` |
 
 ## Keeping the server responsive
 

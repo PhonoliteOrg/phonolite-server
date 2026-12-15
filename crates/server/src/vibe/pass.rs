@@ -1,11 +1,14 @@
 //! One VIBE indexing pass: find the tracks without current vectors, embed them in background worker processes, and
 //! store the results in batches.
 
+use std::collections::VecDeque;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
+use std::time::{Duration, Instant};
 
 use library::{file_stamp, Library, StoredTrackVectors, TrackVectorEntry, TrackVectorRecord};
+use parking_lot::Mutex;
 use serde::Serialize;
 use tokio::sync::Semaphore;
 use tokio::task::JoinSet;
@@ -33,6 +36,63 @@ pub(super) struct PassProgress {
     pub(super) total: AtomicUsize,
     pub(super) indexed: AtomicUsize,
     pub(super) unreadable: AtomicUsize,
+    pace: Mutex<Pace>,
+}
+
+/// How far back the time estimate looks, so it follows the worker limit as listening starts and stops.
+const PACE_WINDOW: Duration = Duration::from_secs(5 * 60);
+/// Tracks finished inside the window before there is an estimate.
+const PACE_MIN_SAMPLES: usize = 3;
+
+#[derive(Default)]
+struct Pace {
+    /// When embedding began, after the survey.
+    started: Option<Instant>,
+    /// When each track inside the window finished, oldest first.
+    finished: VecDeque<Instant>,
+}
+
+impl Pace {
+    fn prune(&mut self, now: Instant) {
+        while self.finished.front().is_some_and(|&at| now.duration_since(at) > PACE_WINDOW) {
+            self.finished.pop_front();
+        }
+    }
+}
+
+impl PassProgress {
+    pub(super) fn begin(&self, total: usize) {
+        self.total.store(total, Ordering::Relaxed);
+        self.pace.lock().started = Some(Instant::now());
+    }
+
+    pub(super) fn finished_one(&self) {
+        let now = Instant::now();
+        let mut pace = self.pace.lock();
+        pace.prune(now);
+        pace.finished.push_back(now);
+    }
+
+    /// Seconds left at the pace of the last few minutes, or `None` until enough tracks have finished.
+    pub(super) fn remaining_seconds(&self) -> Option<u64> {
+        let total = self.total.load(Ordering::Relaxed);
+        let done = self.indexed.load(Ordering::Relaxed) + self.unreadable.load(Ordering::Relaxed);
+        let remaining = total.saturating_sub(done);
+        let now = Instant::now();
+        let mut pace = self.pace.lock();
+        pace.prune(now);
+        let started = pace.started?;
+        let samples = pace.finished.len();
+        if remaining == 0 || samples < PACE_MIN_SAMPLES {
+            return None;
+        }
+
+        // Time without a finished track counts too, so a stalled pass shows a growing estimate.
+        let span = now.duration_since(started).min(PACE_WINDOW).as_secs_f64();
+        #[allow(clippy::cast_precision_loss, clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+        let seconds = (span / samples as f64 * remaining as f64).ceil() as u64;
+        Some(seconds)
+    }
 }
 
 /// How the stored rows compare with the catalogue.
@@ -147,7 +207,7 @@ pub(super) async fn run<L: Fn() -> usize>(
             })
         })
         .collect::<Vec<_>>();
-    progress.total.store(work.len(), Ordering::Relaxed);
+    progress.begin(work.len());
 
     let capacity = Arc::new(Semaphore::new(MAX_VIBE_INDEX_WORKERS));
     let mut pending = work.into_iter();
@@ -186,6 +246,7 @@ pub(super) async fn run<L: Fn() -> usize>(
         let record = match result {
             Ok(embedding) => {
                 progress.indexed.fetch_add(1, Ordering::Relaxed);
+                progress.finished_one();
                 embedding.stored(item.file_stamp)
             }
             // A stopped pass or server says nothing about the file.
@@ -197,6 +258,7 @@ pub(super) async fn run<L: Fn() -> usize>(
             Err(error) => {
                 tracing::debug!(track_id = %item.track_id, "VIBE could not read a track: {error}");
                 progress.unreadable.fetch_add(1, Ordering::Relaxed);
+                progress.finished_one();
                 StoredTrackVectors {
                     model: MODEL.id,
                     file_stamp: item.file_stamp,

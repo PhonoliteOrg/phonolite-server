@@ -1,6 +1,6 @@
 import test, { afterEach } from "node:test";
 import assert from "node:assert/strict";
-import { libraryIndexStatusText, libraryStatusLines, setupShell } from "../static/js/shell.js";
+import { libraryIndexStatusText, libraryStatusLines, remainingText, setupShell } from "../static/js/shell.js";
 import { configureNavigation } from "../static/js/shared.js";
 import { closeAllModals } from "../static/js/dialogs.js";
 
@@ -427,14 +427,23 @@ test("scan, VIBE indexing and backup work stack as separate lines that keep thei
   assert.deepEqual(shown(status), [["VIBE Embeddings", "vibe", "1,204 / 3,850"], ["Backup", "backup", "Collecting metadata…"]]);
   const [vibeLine, backupLine] = status.children;
   const ring = vibeLine.querySelector(".status-progress");
-  await state.poll({ status: "scanning", progress: { phase: "reading_tracks", completed: 5, total: 40 }, vibe: { total: 3850, indexed: 1300, unreadable: 4 }, backup });
-  assert.deepEqual(shown(status), [["Scan", "scanning", "5 / 40"], ["VIBE Embeddings", "vibe", "1,304 / 3,850"], ["Backup", "backup", "Collecting metadata…"]]);
+  await state.poll({ status: "scanning", progress: { phase: "reading_tracks", completed: 5, total: 40 }, vibe: { total: 3850, indexed: 1300, unreadable: 4, remaining_seconds: 7380 }, backup });
+  assert.deepEqual(shown(status), [["Scan", "scanning", "5 / 40"], ["VIBE Embeddings", "vibe", "1,304 / 3,850 · 2 h 3 min left"], ["Backup", "backup", "Collecting metadata…"]]);
   assert.equal(status.children[1], vibeLine, "a line is updated in place");
   assert.equal(vibeLine.querySelector(".status-progress"), ring, "so a focused ring keeps focus and its tooltip");
   assert.equal(status.children[2], backupLine);
   await state.poll({ status: "ready", vibe: null });
   assert.deepEqual(shown(status), []);
   assert.equal(status.children.length, 0);
+});
+
+test("time left reads in days, hours and minutes, rounded up", () => {
+  assert.equal(remainingText(1), "1 min left");
+  assert.equal(remainingText(60), "1 min left");
+  assert.equal(remainingText(3600), "1 h left");
+  assert.equal(remainingText(7380), "2 h 3 min left");
+  assert.equal(remainingText(2 * 86400 + 5 * 3600 + 59 * 60), "2 d 5 h left");
+  assert.equal(remainingText(0), "");
 });
 
 test("status lines report counts only when the work knows them", () => {

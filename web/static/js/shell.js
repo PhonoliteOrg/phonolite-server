@@ -81,7 +81,8 @@ export function libraryStatusLines(data) {
   }
   const vibe = data?.vibe;
   if (vibe) {
-    lines.push({ key: "vibe", name: "VIBE Embeddings", status: "vibe", detail: "Indexing…", ...progressCount(vibe.indexed + vibe.unreadable, vibe.total) });
+    const remaining = Number.isSafeInteger(vibe.remaining_seconds) && vibe.remaining_seconds > 0 ? { remaining: vibe.remaining_seconds } : {};
+    lines.push({ key: "vibe", name: "VIBE Embeddings", status: "vibe", detail: "Indexing…", ...progressCount(vibe.indexed + vibe.unreadable, vibe.total), ...remaining });
   }
   const backup = data?.backup;
   if (BACKUP_WORKING.includes(backup?.phase) && backup.message) {
@@ -93,6 +94,16 @@ export function libraryStatusLines(data) {
 }
 
 const statusCount = new Intl.NumberFormat();
+
+// "4 h 12 min left", rounded up to the minute.
+export function remainingText(seconds) {
+  const minutes = Math.ceil(seconds / 60);
+  if (minutes < 1) return "";
+  const days = Math.floor(minutes / 1440);
+  const hours = Math.floor((minutes % 1440) / 60);
+  const parts = days > 0 ? [`${days} d`, hours > 0 && `${hours} h`] : [hours > 0 && `${hours} h`, minutes % 60 > 0 && `${minutes % 60} min`];
+  return `${parts.filter(Boolean).join(" ")} left`;
+}
 
 function renderStatusLine(element, line) {
   if (element.dataset.status !== line.status) element.dataset.status = line.status;
@@ -112,8 +123,10 @@ function renderStatusLine(element, line) {
     element.append(indicator);
   }
   const counted = line.total !== undefined;
-  const label = counted ? `${statusCount.format(line.done)} of ${statusCount.format(line.total)}` : line.detail;
-  const tooltip = counted ? `${statusCount.format(line.done)} / ${statusCount.format(line.total)}` : line.detail;
+  const remaining = counted && line.remaining ? remainingText(line.remaining) : "";
+  const suffix = remaining ? ` · ${remaining}` : "";
+  const label = counted ? `${statusCount.format(line.done)} of ${statusCount.format(line.total)}${suffix}` : line.detail;
+  const tooltip = counted ? `${statusCount.format(line.done)} / ${statusCount.format(line.total)}${suffix}` : line.detail;
   if (indicator.getAttribute("aria-label") !== label) indicator.setAttribute("aria-label", label);
   if (indicator.dataset.tooltip !== tooltip) indicator.dataset.tooltip = tooltip;
   const ring = indicator.querySelector(".status-ring");

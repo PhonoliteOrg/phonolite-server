@@ -347,3 +347,23 @@ async fn a_stopped_pass_launches_nothing() {
     assert_eq!(launches.load(Ordering::Relaxed), 0, "a stopped pass starts no worker");
     assert_eq!(summarize(&library.track_vector_entries().unwrap()).waiting, 1);
 }
+
+#[test]
+fn a_pass_estimates_time_left_once_a_few_tracks_have_finished() {
+    let progress = PassProgress::default();
+    assert_eq!(progress.remaining_seconds(), None, "no estimate before embedding starts");
+
+    progress.begin(10);
+    for _ in 0..2 {
+        progress.indexed.fetch_add(1, Ordering::Relaxed);
+        progress.finished_one();
+    }
+    assert_eq!(progress.remaining_seconds(), None, "two tracks are too few for a pace");
+
+    progress.unreadable.fetch_add(1, Ordering::Relaxed);
+    progress.finished_one();
+    assert!(progress.remaining_seconds().is_some(), "unreadable tracks count towards the pace");
+
+    progress.indexed.fetch_add(7, Ordering::Relaxed);
+    assert_eq!(progress.remaining_seconds(), None, "nothing left, nothing to estimate");
+}

@@ -75,6 +75,8 @@ pub(crate) struct ProgressView {
     pub(crate) total: usize,
     pub(crate) indexed: usize,
     pub(crate) unreadable: usize,
+    /// Estimated seconds left, or `None` until the pass has a pace.
+    pub(crate) remaining_seconds: Option<u64>,
 }
 
 /// Clears the running pass when its task ends, however it ends, then starts any queued pass.
@@ -121,6 +123,7 @@ impl VibeIndexer {
             total: pass.progress.total.load(Ordering::Relaxed),
             indexed: pass.progress.indexed.load(Ordering::Relaxed),
             unreadable: pass.progress.unreadable.load(Ordering::Relaxed),
+            remaining_seconds: pass.progress.remaining_seconds(),
         })
     }
 
