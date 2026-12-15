@@ -864,18 +864,6 @@
   display: none;
 }
 
-.danger-zone > header {
-  border-bottom-color: var(--danger-border);
-}
-
-.danger-zone > header h2 {
-  color: var(--danger);
-}
-
-.danger-zone .setting {
-  border-bottom-color: var(--danger-border);
-}
-
 .settings-save {
   --settings-save-gutter: 32px;
   --settings-save-offset: 0px;
