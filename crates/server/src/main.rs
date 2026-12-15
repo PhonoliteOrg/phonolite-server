@@ -197,6 +197,7 @@ async fn run(shutdown: shutdown::Shutdown) -> Result<(), Box<dyn std::error::Err
     tls::harden_file(&index_path)?;
     let auth_path = resolve_path(&config_path, "auth.redb");
     let auth = auth_database::open(&auth_path, &db, session_ttl)?;
+    auth.set_session_lifetime(config::session_lifetime(&config));
     let security = security::SecurityState::new(auth.opaque_setup()?);
     let enrolled = auth.has_any_user()?;
     if tls::activate_pending_rotation(&config, &config_path, || auth.clear_sessions().map_err(|error| error.to_string()))? {
@@ -308,6 +309,7 @@ async fn run(shutdown: shutdown::Shutdown) -> Result<(), Box<dyn std::error::Err
         artwork_cache: Arc::new(artwork_cache::ArtworkCache::new(&config.resources)),
         vibe: Default::default(),
         vibe_sessions: Default::default(),
+        startup: Arc::new(config::StartupSettings::of(&config)),
     };
     let result = async {
         let roots = resolve_music_roots(&state.config_path, &config.music_roots);

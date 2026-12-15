@@ -49,6 +49,79 @@ export function libraryIndexStatusText(data) {
   return "Library status unavailable";
 }
 
+const BACKUP_WORKING = ["preparing", "uploading", "checking", "restoring"];
+
+function progressCount(done, total) {
+  const count = (value) => Number.isSafeInteger(value) && value >= 0;
+  return count(done) && count(total) && total > 0 ? { done: Math.min(done, total), total } : {};
+}
+
+// One sidebar line per kind of work, so a scan, a metadata sweep, VIBE indexing and a backup can all show at once.
+// `done` and `total` are present only when the work can say how far it has got.
+export function libraryStatusLines(data) {
+  const lines = [];
+  const status = data?.status;
+  if (status === "scanning") {
+    const progress = data.progress;
+    const counted = ["reading_tracks", "indexing_albums"].includes(progress?.phase) ? progressCount(progress.completed, progress.total) : {};
+    lines.push({ key: "scan", name: "Scan", status: "scanning", detail: libraryIndexStatusText({ status, progress }), ...counted });
+  } else if (status === "missing" || status === "error") {
+    lines.push({ key: "library", name: libraryIndexStatusText({ status }), status });
+  } else if (status !== undefined && status !== "ready" && status !== "unconfigured") {
+    // No status yet (a backup event before the first poll) is not a failed poll.
+    lines.push({ key: "library", name: libraryIndexStatusText({ status: "unavailable" }), status: "unavailable" });
+  }
+  const metadata = data?.metadata;
+  if (status === "ready" && metadata?.phase) {
+    const progress = metadata.progress?.phase === metadata.phase && metadata.progress?.interactive !== true ? metadata.progress : undefined;
+    // Logs number the item being looked up, so the ring counts it as started.
+    const counted = progress ? progressCount(progress.checked, progress.total) : {};
+    if (counted.total !== undefined && progress.current) counted.done = Math.min(counted.done + 1, counted.total);
+    lines.push({ key: "metadata", name: "Metadata", status: "metadata", detail: libraryIndexStatusText({ status, metadata }), ...counted });
+  }
+  const vibe = data?.vibe;
+  if (vibe) {
+    lines.push({ key: "vibe", name: "VIBE Embeddings", status: "vibe", detail: "Indexing…", ...progressCount(vibe.indexed + vibe.unreadable, vibe.total) });
+  }
+  const backup = data?.backup;
+  if (BACKUP_WORKING.includes(backup?.phase) && backup.message) {
+    lines.push({ key: "backup", name: backup.kind === "export" ? "Backup" : "Restore", status: "backup", detail: backup.message });
+  } else if (backup?.message && status !== "missing") {
+    lines.push({ key: "backup", name: backup.message, status: backup.phase === "failed" ? "error" : "backup-waiting" });
+  }
+  return lines;
+}
+
+const statusCount = new Intl.NumberFormat();
+
+function renderStatusLine(element, line) {
+  if (element.dataset.status !== line.status) element.dataset.status = line.status;
+  const name = element.querySelector(".status-name");
+  if (name.textContent !== line.name) name.textContent = line.name;
+  let indicator = element.querySelector(".status-progress");
+  // Lines that report a state rather than running work have no ring.
+  if (!line.detail) { indicator?.remove(); return; }
+  if (!indicator) {
+    indicator = document.createElement("span");
+    indicator.className = "status-progress";
+    indicator.tabIndex = 0;
+    indicator.setAttribute("role", "img");
+    const ring = document.createElement("span");
+    ring.className = "status-ring";
+    indicator.append(ring);
+    element.append(indicator);
+  }
+  const counted = line.total !== undefined;
+  const label = counted ? `${statusCount.format(line.done)} of ${statusCount.format(line.total)}` : line.detail;
+  const tooltip = counted ? `${statusCount.format(line.done)} / ${statusCount.format(line.total)}` : line.detail;
+  if (indicator.getAttribute("aria-label") !== label) indicator.setAttribute("aria-label", label);
+  if (indicator.dataset.tooltip !== tooltip) indicator.dataset.tooltip = tooltip;
+  const ring = indicator.querySelector(".status-ring");
+  ring.classList.toggle("determinate", counted);
+  if (counted) ring.style?.setProperty("--progress", `${Math.round((line.done / line.total) * 100)}%`);
+  else ring.style?.removeProperty("--progress");
+}
+
 export function setupNavigation() {
   const listeners = [];
   function listen(target, name, callback) {
@@ -203,20 +276,30 @@ export function setupShell() {
     stop?.();
   }
 
+  // Lines are updated in place, so a focused ring keeps its focus and tooltip across polls.
   function updateIndexStatus(data) {
-    const status = document.getElementById("library-index-status");
-    if (!status) return;
-    const text = libraryIndexStatusText(data);
-    if (status.textContent !== text) status.textContent = text;
-    const hidden = text.length === 0;
-    if (status.hidden !== hidden) status.hidden = hidden;
-    const backup = data?.backup;
-    const backupWorking = ["preparing", "uploading", "checking", "restoring"].includes(backup?.phase);
-    const backupIdle = data?.status === "ready" && backup?.message;
-    const state = backupWorking ? "backup" : backupIdle && backup.phase === "failed" ? "error"
-      : backupIdle ? "backup-waiting"
-      : data?.status === "ready" && data.metadata?.phase ? "metadata" : data?.status || "unavailable";
-    if (status.dataset.status !== state) status.dataset.status = state;
+    const list = document.getElementById("library-index-status");
+    if (!list) return;
+    const lines = libraryStatusLines(data);
+    const existing = new Map(Array.from(list.querySelectorAll(".nav-library-status"), (element) => [element.dataset.line, element]));
+    lines.forEach((line, index) => {
+      let element = existing.get(line.key);
+      existing.delete(line.key);
+      if (!element) {
+        element = document.createElement("p");
+        element.className = "nav-library-status";
+        element.dataset.line = line.key;
+        const name = document.createElement("span");
+        name.className = "status-name";
+        element.append(name);
+      }
+      renderStatusLine(element, line);
+      // Moving a node drops its focus, so only lines out of place are moved.
+      if (list.children[index] !== element) list.insertBefore(element, list.children[index] || null);
+    });
+    existing.forEach((element) => element.remove());
+    const hidden = lines.length === 0;
+    if (list.hidden !== hidden) list.hidden = hidden;
   }
 
   function watchLibrary() {

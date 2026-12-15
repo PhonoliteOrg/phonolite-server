@@ -115,16 +115,21 @@ impl VibeIndexer {
         }
     }
 
+    /// How far the running pass has got, or `None` with no pass running.
+    pub(crate) fn progress(&self) -> Option<ProgressView> {
+        self.inner.state.lock().pass.as_ref().map(|pass| ProgressView {
+            total: pass.progress.total.load(Ordering::Relaxed),
+            indexed: pass.progress.indexed.load(Ordering::Relaxed),
+            unreadable: pass.progress.unreadable.load(Ordering::Relaxed),
+        })
+    }
+
     pub(crate) async fn status(&self, state: &AppState) -> VibeStatus {
         let (enabled, indexing) = {
             let config = state.config.read();
             (config.vibe_enabled, config.vibe_indexing)
         };
-        let progress = self.inner.state.lock().pass.as_ref().map(|pass| ProgressView {
-            total: pass.progress.total.load(Ordering::Relaxed),
-            indexed: pass.progress.indexed.load(Ordering::Relaxed),
-            unreadable: pass.progress.unreadable.load(Ordering::Relaxed),
-        });
+        let progress = self.progress();
 
         VibeStatus {
             enabled,

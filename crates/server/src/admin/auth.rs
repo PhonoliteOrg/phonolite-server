@@ -76,9 +76,7 @@ pub async fn admin_setup_submit(State(state): State<AppState>, headers: HeaderMa
     };
 
     let mut response = redirect_to("/");
-    response
-        .headers_mut()
-        .insert(header::SET_COOKIE, session_cookie_header(&session, state.auth.session_ttl()));
+    response.headers_mut().insert(header::SET_COOKIE, session_cookie_header(&session));
     response
 }
 
@@ -156,9 +154,7 @@ pub async fn admin_login_submit(
     };
 
     let mut response = redirect_to("/");
-    response
-        .headers_mut()
-        .insert(header::SET_COOKIE, session_cookie_header(&session, state.auth.session_ttl()));
+    response.headers_mut().insert(header::SET_COOKIE, session_cookie_header(&session));
     response
 }
 

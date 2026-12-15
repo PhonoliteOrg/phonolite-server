@@ -185,6 +185,28 @@ fn authenticate_and_session_round_trip() {
 }
 
 #[test]
+fn a_saved_sign_in_length_applies_to_new_sign_ins_only() {
+    let (store, _db) = test_store();
+    let user = store.create_superadmin("admin", "hunter2").unwrap();
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_secs();
+    let hourly = store.create_session(&user.id).unwrap();
+    assert!((now + 60..=now + 61).contains(&hourly.expires_at));
+
+    store.set_session_lifetime(None);
+    let lasting = store.create_session(&user.id).unwrap();
+    assert_eq!(lasting.expires_at, super::NEVER_EXPIRES);
+    assert!(store.user_from_token(&lasting.token).unwrap().is_some());
+
+    store.set_session_lifetime(Some(Duration::from_secs(2 * 24 * 60 * 60)));
+    let daily = store.create_session(&user.id).unwrap();
+    assert!((now + 2 * 24 * 60 * 60..=now + 2 * 24 * 60 * 60 + 1).contains(&daily.expires_at));
+    assert!(
+        store.user_from_token(&lasting.token).unwrap().is_some(),
+        "turning expiry back on leaves lasting sign-ins valid"
+    );
+}
+
+#[test]
 fn console_sign_ins_do_not_create_or_overwrite_client_activity() {
     let (store, _db) = test_store();
     let user = store.create_superadmin("admin", "hunter2").unwrap();

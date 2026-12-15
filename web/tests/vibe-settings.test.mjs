@@ -55,7 +55,7 @@ function harness(responder) {
     index: elements["vibe-index"], stop: elements["vibe-stop"], summary: elements["vibe-summary"], error: elements["vibe-error"] };
 }
 
-test("the VIBE card shows counts from the first status poll", async () => {
+test("the VIBE rows show counts from the first status poll", async () => {
   const card = harness(() => [200, status()]);
   await settle();
 
@@ -64,10 +64,10 @@ test("the VIBE card shows counts from the first status poll", async () => {
   assert.equal(card.controls.hidden, false);
   assert.equal(card.index.hidden, false);
   assert.equal(card.stop.hidden, true);
-  assert.equal(card.summary.textContent, "200 of 1,200 tracks indexed, 1,000 waiting.");
+  assert.equal(card.summary.textContent, "200 of 1,200 indexed.");
 });
 
-test("starting indexing shows progress and the stop button", async () => {
+test("starting indexing swaps in the stop button and keeps the done counts", async () => {
   const running = status({ indexing: true, running: true, progress: { total: 1000, indexed: 40, unreadable: 2 } });
   const card = harness((url) => [200, url === "/settings/vibe/index" ? running : status()]);
   await settle();
@@ -78,7 +78,7 @@ test("starting indexing shows progress and the stop button", async () => {
   assert.deepEqual(card.requests.at(-1), { url: "/settings/vibe/index", method: "POST", body: "" });
   assert.equal(card.index.hidden, true);
   assert.equal(card.stop.hidden, false);
-  assert.match(card.summary.textContent, /^Indexing: 42 of 1,000 tracks done\./);
+  assert.equal(card.summary.textContent, "200 of 1,200 indexed.", "progress of the pass shows in the sidebar");
 });
 
 test("turning VIBE off hides the controls", async () => {
@@ -91,8 +91,15 @@ test("turning VIBE off hides the controls", async () => {
 
   assert.deepEqual(card.requests.at(-1), { url: "/settings/vibe/toggle", method: "POST", body: "" });
   assert.equal(card.controls.hidden, true);
-  assert.equal(card.summary.textContent, "VIBE shuffle is off.");
+  assert.equal(card.summary.textContent, "");
   assert.equal(card.toggle.disabled, false);
+});
+
+test("unreadable tracks are counted after the indexed ones", async () => {
+  const card = harness(() => [200, status({ summary: { tracks: 1200, indexed: 1190, unreadable: 3, waiting: 7 } })]);
+  await settle();
+
+  assert.equal(card.summary.textContent, "1,190 of 1,200 indexed. 3 unreadable.");
 });
 
 test("a refused switch is put back and the server's message shown", async () => {

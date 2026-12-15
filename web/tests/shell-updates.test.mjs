@@ -1,6 +1,6 @@
 import test, { afterEach } from "node:test";
 import assert from "node:assert/strict";
-import { libraryIndexStatusText, setupShell } from "../static/js/shell.js";
+import { libraryIndexStatusText, libraryStatusLines, setupShell } from "../static/js/shell.js";
 import { configureNavigation } from "../static/js/shared.js";
 import { closeAllModals } from "../static/js/dialogs.js";
 
@@ -25,6 +25,12 @@ class Element extends Events {
   disabled = false;
   tabIndex = -1;
   textContent = "";
+  style = {
+    values: new Map(),
+    setProperty: (name, value) => this.style.values.set(name, value),
+    removeProperty: (name) => this.style.values.delete(name),
+    getPropertyValue: (name) => this.style.values.get(name) ?? "",
+  };
   constructor(tag = "div") { super(); this.tagName = tag.toUpperCase(); }
   classList = {
     contains: (name) => this.className.split(" ").includes(name),
@@ -45,6 +51,14 @@ class Element extends Events {
   hasAttribute(name) { return this.attrs.has(name); }
   removeAttribute(name) { this.attrs.delete(name); }
   append(...children) { for (const child of children) { child.remove(); child.parentElement = this; this.children.push(child); } }
+  insertBefore(child, reference) {
+    child.remove();
+    child.parentElement = this;
+    const index = reference ? this.children.indexOf(reference) : -1;
+    if (index < 0) this.children.push(child); else this.children.splice(index, 0, child);
+    this.moves = (this.moves || 0) + 1;
+    return child;
+  }
   prepend(...children) { for (const child of [...children].reverse()) { child.remove(); child.parentElement = this; this.children.unshift(child); } }
   remove() {
     if (this.parentElement) this.parentElement.children = this.parentElement.children.filter((child) => child !== this);
@@ -75,6 +89,12 @@ class Element extends Events {
 const originals = { document: globalThis.document, window: globalThis.window, fetch: globalThis.fetch, FormData: globalThis.FormData, WebSocket: globalThis.WebSocket };
 const cleanups = [];
 const settle = () => new Promise((resolve) => setImmediate(resolve));
+// What the sidebar shows: each line's name, its state and its ring's tooltip (null without a ring).
+const shown = (list) => list.hidden ? [] : list.children.map((line) => [
+  line.querySelector(".status-name").textContent,
+  line.dataset.status,
+  line.querySelector(".status-progress")?.dataset.tooltip ?? null,
+]);
 afterEach(() => {
   closeAllModals();
   while (cleanups.length) cleanups.pop()();
@@ -189,7 +209,7 @@ test("finishing a scan clears sidebar progress without refreshing settings or re
   assert.deepEqual(state.main.children, [form], "scan completion leaves only the existing settings form");
   assert.equal(state.timers.size, 1, "continue checking for watcher-triggered indexing");
   assert.equal(state.document.listeners.get("visibilitychange").size, 1);
-  assert.equal(state.elements.get("library-index-status").textContent, "");
+  assert.deepEqual(shown(state.elements.get("library-index-status")), []);
   assert.equal(state.elements.get("library-index-status").hidden, true);
 });
 
@@ -227,7 +247,7 @@ test("a failed scan updates only the sidebar without creating a page banner", as
   await state.poll();
   assert.equal(state.refreshes, 0);
   assert.deepEqual(state.main.children, [], "scan failures add no page banners");
-  assert.equal(state.elements.get("library-index-status").textContent, "Indexing failed");
+  assert.deepEqual(shown(state.elements.get("library-index-status")), [["Indexing failed", "error", null]]);
 });
 
 test("sidebar progress detects scans on other views and changes no page content", async () => {
@@ -236,19 +256,24 @@ test("sidebar progress detects scans on other views and changes no page content"
   cleanups.push(shell);
   await settle();
   const status = state.elements.get("library-index-status");
-  assert.equal(status.textContent, "");
+  assert.deepEqual(shown(status), []);
   assert.equal(status.hidden, true);
   const pageNodes = [...state.main.children];
   await state.poll({ status: "scanning", progress: { phase: "reading_tracks", completed: 10, total: 30 } });
-  assert.equal(status.textContent, "Reading 10/30 tracks");
+  assert.deepEqual(shown(status), [["Scan", "scanning", "10 / 30"]]);
   assert.equal(status.hidden, false);
+  const ring = status.querySelector(".status-ring");
+  assert.equal(ring.classList.contains("determinate"), true);
+  assert.equal(ring.style.getPropertyValue("--progress"), "33%");
+  assert.equal(status.querySelector(".status-progress").getAttribute("aria-label"), "10 of 30");
   await state.poll({ status: "scanning", progress: { phase: "indexing_albums", completed: 2, total: 6 } });
-  assert.equal(status.textContent, "Indexing 2/6 albums");
-  assert.equal(status.dataset.status, "scanning");
+  assert.deepEqual(shown(status), [["Scan", "scanning", "2 / 6"]]);
   await state.poll({ status: "scanning", progress: { phase: "committing" } });
-  assert.equal(status.textContent, "Saving library…");
+  assert.deepEqual(shown(status), [["Scan", "scanning", "Saving library…"]]);
+  assert.equal(ring.classList.contains("determinate"), false, "an unknown total spins");
+  assert.equal(ring.style.getPropertyValue("--progress"), "");
   await state.poll({ status: "ready", albums: 6 });
-  assert.equal(status.textContent, "");
+  assert.deepEqual(shown(status), []);
   assert.equal(status.hidden, true);
   assert.deepEqual(state.main.children, pageNodes);
   assert.equal(state.refreshes, 0);
@@ -275,18 +300,16 @@ test("metadata phases stay visible across pages and hide when work stops", async
   await state.poll({ status: "scanning", progress: { phase: "indexing_albums", completed: 6, total: 6 } });
   for (const [phase, label] of [["artists", "Artist sweep"], ["album_artists", "Album credits sweep"], ["albums", "Album sweep"]]) {
     await state.poll({ status: "ready", albums: 6, metadata: { phase, completed: 2, total: 6 } });
-    assert.equal(status.textContent, `${label}…`);
-    assert.equal(status.dataset.status, "metadata");
+    assert.deepEqual(shown(status), [["Metadata", "metadata", `${label}…`]]);
     assert.equal(status.hidden, false);
   }
   await state.poll({ status: "ready", metadata: { phase: "albums", completed: 3, total: 6 } });
-  assert.equal(status.textContent, "Album sweep…");
+  assert.deepEqual(shown(status), [["Metadata", "metadata", "Album sweep…"]]);
   state.document.body.dataset.page = "settings";
   shell.sync();
   await state.poll({ status: "ready", metadata: { phase: null, completed: 3, total: 6 } });
-  assert.equal(status.textContent, "", "ending a sweep hides progress even when some albums remain incomplete");
+  assert.deepEqual(shown(status), [], "ending a sweep hides progress even when some albums remain incomplete");
   assert.equal(status.hidden, true);
-  assert.equal(status.dataset.status, "ready");
   assert.deepEqual(state.main.children, pageNodes);
   assert.equal(state.refreshes, 0);
   assert.equal(state.timers.size, 1);
@@ -307,7 +330,7 @@ test("metadata completion refreshes only an active Library view once", async () 
   assert.equal(libraryIndexStatusText({ status: "scanning", metadata: { phase: "albums", completed: 1, total: 2 } }), "Indexing library…", "local indexing takes priority over obsolete metadata work");
 });
 
-test("metadata status follows the current artist or album without showing completion metrics", async () => {
+test("the metadata ring counts the artist or album being looked up, not saved album counts", async () => {
   const state = harness({ page: "users" });
   const shell = setupShell();
   cleanups.push(shell);
@@ -316,16 +339,14 @@ test("metadata status follows the current artist or album without showing comple
     for (const [checked, [artist, album]] of [["Björk", "Homogenic"], ["Miles Davis", "Kind of Blue"]].entries()) {
       const current = { artist, album: phase === "artists" ? null : album };
       await state.poll({ status: "ready", metadata: { phase, completed: 0, total: 6, progress: { phase, checked, total: 6, current } } });
-      const target = phase === "artists" ? artist : `${artist} — ${album}`;
-      assert.equal(status.textContent, `${label} [${checked + 1}/6]: ${target}`);
+      assert.deepEqual(shown(status), [["Metadata", "metadata", `${checked + 1} / 6`]], label);
       assert.equal(status.hidden, false);
-      assert.equal(status.dataset.status, "metadata");
     }
     shell.sync();
     assert.equal(state.timers.size, 1);
   }
   await state.poll({ status: "ready", metadata: { phase: "albums", completed: 1, total: 6, progress: { phase: "albums", checked: 3, total: 6, current: null } } });
-  assert.equal(status.textContent, "Album sweep [3/6]", "a finished lookup does not leave its name behind or advance the position twice");
+  assert.deepEqual(shown(status), [["Metadata", "metadata", "3 / 6"]], "a finished lookup does not advance the position twice");
   await state.poll({ status: "ready", metadata: { phase: null, completed: 1, total: 6, progress: null } });
   assert.equal(status.hidden, true, "partial completion does not keep the spinner running");
   assert.equal(state.refreshes, 0);
@@ -348,16 +369,13 @@ test("backup work and missing-part messages stay in the bottom sidebar across pa
   const nodes = [...state.main.children];
   for (const phase of ["uploading", "preparing", "checking", "restoring"]) {
     await state.poll({ status: "ready", backup: { id: "backup", kind: "restore", phase, message: `${phase} backup` } });
-    assert.equal(status.textContent, `${phase} backup`);
-    assert.equal(status.dataset.status, "backup", "active work uses the sidebar spinner");
+    assert.deepEqual(shown(status), [["Restore", "backup", `${phase} backup`]], "active work uses the sidebar spinner");
     assert.equal(status.hidden, false);
   }
   await state.poll({ status: "ready", backup: { phase: "waiting", message: "Backup received: 2/3 parts" } });
-  assert.equal(status.textContent, "Backup received: 2/3 parts");
-  assert.equal(status.dataset.status, "backup-waiting", "waiting for another upload does not spin endlessly");
+  assert.deepEqual(shown(status), [["Backup received: 2/3 parts", "backup-waiting", null]], "waiting for another upload does not spin endlessly");
   await state.poll({ status: "ready", backup: { phase: "failed", message: "Backup integrity check failed" } });
-  assert.equal(status.dataset.status, "error");
-  assert.equal(status.textContent, "Backup integrity check failed");
+  assert.deepEqual(shown(status), [["Backup integrity check failed", "error", null]]);
   assert.deepEqual(state.main.children, nodes);
   assert.equal(state.refreshes, 0);
 });
@@ -390,13 +408,49 @@ test("backup events update the sidebar immediately and replace the old status po
   cleanups.push(shell);
   const backup = { id: "backup", kind: "restore", phase: "restoring", message: "Restoring artwork from disk…" };
   state.document.dispatchEvent({ type: "library:backup-updated", detail: backup });
-  assert.equal(state.elements.get("library-index-status").textContent, backup.message);
+  assert.deepEqual(shown(state.elements.get("library-index-status")), [["Restore", "backup", backup.message]]);
   assert.equal(pending[0].signal.aborted, true);
   pending[0].resolve({ ok: true, json: async () => ({ status: "ready" }) });
   pending[1].resolve({ ok: true, json: async () => ({ status: "ready", backup }) });
   await settle();
-  assert.equal(state.elements.get("library-index-status").dataset.status, "backup");
+  assert.deepEqual(shown(state.elements.get("library-index-status")), [["Restore", "backup", backup.message]]);
   assert.equal(state.timers.size, 1);
+});
+
+test("scan, VIBE indexing and backup work stack as separate lines that keep their place between polls", async () => {
+  const state = harness({ page: "users" });
+  const shell = setupShell();
+  cleanups.push(shell);
+  const status = state.elements.get("library-index-status");
+  const backup = { id: "export", kind: "export", phase: "preparing", message: "Collecting metadata…" };
+  await state.poll({ status: "ready", vibe: { total: 3850, indexed: 1200, unreadable: 4 }, backup });
+  assert.deepEqual(shown(status), [["VIBE Embeddings", "vibe", "1,204 / 3,850"], ["Backup", "backup", "Collecting metadata…"]]);
+  const [vibeLine, backupLine] = status.children;
+  const ring = vibeLine.querySelector(".status-progress");
+  await state.poll({ status: "scanning", progress: { phase: "reading_tracks", completed: 5, total: 40 }, vibe: { total: 3850, indexed: 1300, unreadable: 4 }, backup });
+  assert.deepEqual(shown(status), [["Scan", "scanning", "5 / 40"], ["VIBE Embeddings", "vibe", "1,304 / 3,850"], ["Backup", "backup", "Collecting metadata…"]]);
+  assert.equal(status.children[1], vibeLine, "a line is updated in place");
+  assert.equal(vibeLine.querySelector(".status-progress"), ring, "so a focused ring keeps focus and its tooltip");
+  assert.equal(status.children[2], backupLine);
+  await state.poll({ status: "ready", vibe: null });
+  assert.deepEqual(shown(status), []);
+  assert.equal(status.children.length, 0);
+});
+
+test("status lines report counts only when the work knows them", () => {
+  assert.deepEqual(libraryStatusLines({ status: "ready", vibe: { total: 0, indexed: 0, unreadable: 0 } }),
+    [{ key: "vibe", name: "VIBE Embeddings", status: "vibe", detail: "Indexing…" }]);
+  assert.deepEqual(libraryStatusLines({ status: "scanning", progress: { phase: "reading_tracks", completed: 50, total: 40 } })[0],
+    { key: "scan", name: "Scan", status: "scanning", detail: "Reading 40/40 tracks", done: 40, total: 40 });
+  for (const progress of [{ phase: "albums", checked: -1, total: 6 }, { phase: "albums", checked: 2, total: null }, { phase: "artists", checked: 2, total: 6 }, { phase: "albums", checked: 2, total: 6, interactive: true }]) {
+    const [line] = libraryStatusLines({ status: "ready", metadata: { phase: "albums", progress } });
+    assert.equal(line.total, undefined, JSON.stringify(progress));
+  }
+  assert.deepEqual(libraryStatusLines({ status: "missing", backup: { phase: "complete", message: "Backup restored" } }),
+    [{ key: "library", name: "Music folder unavailable", status: "missing" }]);
+  assert.deepEqual(libraryStatusLines({ status: "unconfigured" }), []);
+  assert.deepEqual(libraryStatusLines({ status: "unavailable" }), [{ key: "library", name: "Library status unavailable", status: "unavailable" }]);
+  assert.deepEqual(libraryStatusLines(undefined), [], "nothing is known before the first poll");
 });
 
 test("sweep positions match the current item number in logs rather than saved album counts", () => {
@@ -427,12 +481,12 @@ test("starting a scan uses only the sidebar and aborts superseded status request
   cleanups.push(shell);
   const status = state.elements.get("library-index-status");
   state.document.dispatchEvent({ type: "library:scan-started" });
-  assert.equal(status.textContent, "Finding albums…");
+  assert.deepEqual(shown(status), [["Scan", "scanning", "Finding albums…"]]);
   assert.equal(requests[0].signal.aborted, true);
   requests[0].resolve({ ok: true, json: async () => ({ status: "ready", albums: 99 }) });
   requests[1].resolve({ ok: true, json: async () => ({ status: "scanning", progress: { phase: "indexing_albums", completed: 1, total: 4 } }) });
   await settle();
-  assert.equal(status.textContent, "Indexing 1/4 albums");
+  assert.deepEqual(shown(status), [["Scan", "scanning", "1 / 4"]]);
   assert.deepEqual(state.main.children, []);
   assert.equal(state.timers.size, 1);
 });

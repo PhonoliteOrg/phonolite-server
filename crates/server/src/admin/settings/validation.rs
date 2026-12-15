@@ -3,6 +3,13 @@
 use crate::config::{parse_admin_bind_addr, validate_ports, validate_vibe_index_workers, ServerConfig};
 use crate::state::SettingsForm;
 
+pub(super) const SECONDS_PER_DAY: u64 = 24 * 60 * 60;
+
+/// The sign-in length the form shows, in whole days, rounded up so a hand-edited value never shows as zero.
+pub(super) fn session_ttl_days(config: &ServerConfig) -> u64 {
+    config.session_ttl_secs.div_ceil(SECONDS_PER_DAY).max(1)
+}
+
 pub(super) fn validate_settings(form: &SettingsForm, current: &ServerConfig) -> Result<ServerConfig, String> {
     let index_path = form.index_path.trim();
     if index_path.is_empty() {
@@ -41,9 +48,12 @@ pub(super) fn validate_settings(form: &SettingsForm, current: &ServerConfig) -> 
         _ => return Err("watch_debounce_secs must be a positive number".to_string()),
     };
 
-    let session_ttl_secs = match form.session_ttl_secs.trim().parse::<u64>() {
-        Ok(value) if value > 0 => value,
-        _ => return Err("session_ttl_secs must be a positive number".to_string()),
+    // The length is hidden while sign-ins never expire, so only a visible value has to be valid.
+    let sessions_expire = form.sessions_expire.is_some();
+    let session_ttl_secs = match form.session_ttl_days.trim().parse::<u64>() {
+        Ok(days) if days > 0 => days.checked_mul(SECONDS_PER_DAY).ok_or("session_ttl_days is too large")?,
+        _ if !sessions_expire => current.session_ttl_secs,
+        _ => return Err("session_ttl_days must be a positive number".to_string()),
     };
 
     let external_min_interval_secs = match form.external_metadata_min_interval_secs.trim().parse::<u64>() {
@@ -78,6 +88,7 @@ pub(super) fn validate_settings(form: &SettingsForm, current: &ServerConfig) -> 
     config.watch_music = form.watch_music.is_some();
     config.watch_debounce_secs = watch_debounce_secs;
     config.session_ttl_secs = session_ttl_secs;
+    config.sessions_expire = sessions_expire;
     config.stats_collection_enabled = form.stats_collection_enabled.is_some();
     config.external_metadata_min_interval_secs = external_min_interval_secs;
     config.external_metadata_timeout_secs = external_timeout_secs;
@@ -107,7 +118,8 @@ mod validation_tests {
             quic_port: "3001".into(),
             watch_music: None,
             watch_debounce_secs: "2".into(),
-            session_ttl_secs: "60".into(),
+            session_ttl_days: "2".into(),
+            sessions_expire: Some("on".into()),
             stats_collection_enabled: None,
             external_metadata_enabled: None,
             external_metadata_min_interval_secs: "60".into(),
@@ -166,6 +178,39 @@ mod validation_tests {
         form.external_metadata_enrich_on_scan = Some("on".into());
         let config = validate_settings(&form, &current).unwrap();
         assert!(!config.external_metadata_enabled && !config.external_metadata_enrich_on_scan);
+    }
+
+    #[test]
+    fn sign_in_length_is_saved_in_days_and_only_checked_while_sign_ins_expire() {
+        let current = ServerConfig::default();
+        let config = validate_settings(&form(), &current).unwrap();
+        assert_eq!(config.session_ttl_secs, 2 * SECONDS_PER_DAY);
+        assert!(config.sessions_expire);
+
+        let mut form = form();
+        form.session_ttl_days = "0".into();
+        assert_eq!(
+            validate_settings(&form, &current).unwrap_err(),
+            "session_ttl_days must be a positive number"
+        );
+        form.session_ttl_days = u64::MAX.to_string();
+        assert_eq!(validate_settings(&form, &current).unwrap_err(), "session_ttl_days is too large");
+
+        form.sessions_expire = None;
+        form.session_ttl_days = "".into();
+        let config = validate_settings(&form, &current).unwrap();
+        assert!(!config.sessions_expire);
+        assert_eq!(
+            config.session_ttl_secs, current.session_ttl_secs,
+            "a hidden, empty length keeps the saved one"
+        );
+
+        let odd = ServerConfig {
+            session_ttl_secs: 90 * 60,
+            ..ServerConfig::default()
+        };
+        assert_eq!(session_ttl_days(&odd), 1);
+        assert_eq!(session_ttl_days(&current), 7);
     }
 
     #[test]

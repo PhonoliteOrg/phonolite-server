@@ -5,7 +5,7 @@ mod validation;
 pub use folders::admin_browse_folders;
 pub(super) use security::router as security_router;
 
-use validation::validate_settings;
+use validation::{session_ttl_days, validate_settings};
 // crates/server/src/admin/settings.rs
 use std::path::PathBuf;
 use std::time::Duration;
@@ -27,7 +27,8 @@ use crate::http::{html_response, json_error_response, json_ok_response, redirect
 use crate::metadata_sources::{new_source_id, ProviderInput, SourceInputError};
 use crate::scan::{apply_music_roots_update, start_rescan};
 use crate::state::{
-    AppState, DebugLogToggleForm, MetadataSourceForm, MetadataToggleForm, MusicRootForm, MusicRootUpdateForm, SettingsForm, SettingsQuery,
+    AppState, DebugLogToggleForm, LibraryStatus, MetadataSourceForm, MetadataToggleForm, MusicRootForm, MusicRootUpdateForm, SettingsForm,
+    SettingsQuery,
 };
 
 pub async fn admin_restart(State(state): State<AppState>, headers: HeaderMap) -> Response {
@@ -143,17 +144,23 @@ pub async fn admin_update_settings(State(state): State<AppState>, headers: Heade
         return admin_settings_page(&state, Some(format!("save failed: {}", err)));
     }
 
+    let watch_changed = (config.watch_music, config.watch_debounce_secs) != (current_config.watch_music, current_config.watch_debounce_secs);
+    state.auth.set_session_lifetime(crate::config::session_lifetime(&config));
     state.metadata_coordinator.reconfigure(|| *state.config.write() = config);
     if let Err(err) = state.log_control.set_debug_enabled(form.log_debug_enabled.is_some()) {
         warn!("Failed to update debug logging filter: {}", err);
     }
 
+    if watch_changed {
+        // A running scan sets up the watcher when it finishes, from the saved settings.
+        let ready = state.library_state.read().clone();
+        if let (LibraryStatus::Ready(_), Some(library)) = (&ready.status, &ready.library) {
+            crate::watch::configure_watcher(&state, library);
+        }
+    }
+
     if wants_json(&headers) {
-        Json(serde_json::json!({
-            "ok": true,
-            "message": "Saved. Restart the server to apply bind address, port or index path changes."
-        }))
-        .into_response()
+        Json(serde_json::json!({ "ok": true, "restart_required": restart_required(&state) })).into_response()
     } else {
         admin_settings_page(&state, None)
     }
@@ -550,6 +557,11 @@ fn render_music_root_rows(state: &AppState, roots: &[MusicRootConfig]) -> String
     out
 }
 
+/// Whether saved settings differ from what the server started with.
+fn restart_required(state: &AppState) -> bool {
+    crate::config::StartupSettings::of(&state.config.read()) != *state.startup
+}
+
 fn admin_settings_page(state: &AppState, message: Option<String>) -> Response {
     let config = state.config.read().clone();
     let template = match load_template(state, "templates/settings.html") {
@@ -606,7 +618,12 @@ fn admin_settings_page(state: &AppState, message: Option<String>) -> Response {
             ("quic_port", config.quic_port.to_string()),
             ("watch_checked", watch_checked),
             ("watch_debounce_secs", config.watch_debounce_secs.to_string()),
-            ("session_ttl_secs", config.session_ttl_secs.to_string()),
+            ("session_ttl_days", session_ttl_days(&config).to_string()),
+            (
+                "sessions_expire_checked",
+                if config.sessions_expire { "checked".to_string() } else { String::new() },
+            ),
+            ("restart_required", restart_required(state).to_string()),
             (
                 "stats_collection_checked",
                 if config.stats_collection_enabled {
@@ -636,8 +653,6 @@ fn admin_settings_page(state: &AppState, message: Option<String>) -> Response {
             ),
             ("external_scan_limit", config.external_metadata_scan_limit.to_string()),
             ("vibe_checked", if config.vibe_enabled { "checked".to_string() } else { String::new() }),
-            ("vibe_model_label", escape_html(crate::vibe::MODEL.label)),
-            ("vibe_model_name", escape_html(crate::vibe::MODEL.name)),
             (
                 "vibe_controls_hidden",
                 if config.vibe_enabled { String::new() } else { "hidden".to_string() },

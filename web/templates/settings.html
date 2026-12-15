@@ -1,231 +1,232 @@
 <div class="page-title">
   <div>
     <h1>Settings</h1>
-    <p class="muted">Update configuration values. Bind address, port and index path changes require a restart.</p>
   </div>
 </div>
 <form method="post" action="/settings" id="settings">
-  <div class="card">
-    <h2>Library</h2>
-    <p class="hint">Config file: <code>{{config_path}}</code></p>
-    <div class="row space-between">
-      <div>
-        <h4>Music folders</h4>
-        <p class="muted">Add one or more folders to scan into the library.</p>
+  <section class="settings-group" aria-labelledby="settings-library-title">
+    <header><h2 id="settings-library-title">Library</h2></header>
+    <div class="setting wide">
+      <div class="setting-head">
+        <div class="setting-label"><span>Music folders</span></div>
+        <button class="button ghost" type="button" id="open-music-root-add">Add folder</button>
       </div>
-      <button class="button ghost" type="button" id="open-music-root-add">Add folder</button>
-    </div>
-    <div class="source-list" id="music-roots" role="list" aria-label="Added music folders">
-      {{music_roots}}
-    </div>
-    <p class="hint">
-      Paths are relative to the config file when not absolute. All folders must exist.
-    </p>
-    <label for="settings-index-path">Index path (relative to config file if not absolute)</label>
-    <input class="obsidian-input" id="settings-index-path" name="index_path" type="text" value="{{index_path}}" required />
-    <p class="hint">Default index location: <code>{{index_full_path}}</code></p>
-    <label for="settings-metadata-path">Metadata assets path (relative to config file if not absolute)</label>
-    <input class="obsidian-input" id="settings-metadata-path" name="metadata_path" type="text" value="{{metadata_path}}" required />
-    <p class="hint">Default metadata location: <code>{{metadata_full_path}}</code></p>
-    <div class="divider"></div>
-    <label for="settings-log-dir">Log directory (relative to config file if not absolute)</label>
-    <input class="obsidian-input" id="settings-log-dir" name="log_dir" type="text" value="{{log_dir}}" required />
-    <p class="hint">Default log directory: <code>{{log_full_path}}</code>. Restart to apply changes.</p>
-  </div>
-  <div class="card server-card">
-    <h2>Server</h2>
-    <div class="field-row">
-      <label for="port">API port (HTTPS)</label>
-      <input class="obsidian-input" id="port" name="port" type="number" min="1" max="65535" value="{{port}}" required />
-    </div>
-    <div class="field-row">
-      <label for="admin_port">Admin port (HTTPS)</label>
-      <input class="obsidian-input"
-        id="admin_port"
-        name="admin_port"
-        type="number"
-        min="1"
-        max="65535"
-        value="{{admin_port}}"
-        required
-      />
-    </div>
-    <div class="field-row">
-      <label for="admin_bind_addr">Admin bind IP</label>
-      <input class="obsidian-input" id="admin_bind_addr" name="admin_bind_addr" type="text" value="{{admin_bind_addr}}" placeholder="0.0.0.0" required />
-    </div>
-    <div class="field-row">
-      <label for="quic_port">QUIC port</label>
-      <input class="obsidian-input"
-        id="quic_port"
-        name="quic_port"
-        type="number"
-        min="1"
-        max="65535"
-        value="{{quic_port}}"
-        required
-      />
-    </div>
-    <div class="field-row">
-      <label for="session_ttl_secs">Session TTL (seconds)</label>
-      <input class="obsidian-input"
-        id="session_ttl_secs"
-        name="session_ttl_secs"
-        type="number"
-        min="1"
-        value="{{session_ttl_secs}}"
-        required
-      />
-    </div>
-  </div>
-  <div class="card">
-    <h2>Library watcher</h2>
-    <label class="row">
-      <input name="watch_music" type="checkbox" {{watch_checked}} />
-      Watch music folder for changes
-    </label>
-    <label for="settings-watch-debounce-secs">Watch debounce (seconds)</label>
-    <input class="obsidian-input" id="settings-watch-debounce-secs" name="watch_debounce_secs" type="number" min="1" value="{{watch_debounce_secs}}" required />
-  </div>
-  <div class="card">
-    <h2>Logging</h2>
-    <label class="row">
-      <input
-        name="log_debug_enabled"
-        type="checkbox"
-        id="log-debug-toggle"
-        data-ignore-dirty="true"
-        {{log_debug_checked}}
-      />
-      Enable debug logging (live)
-    </label>
-    <p class="hint">Applies immediately and can be noisy. Stored in the log file.</p>
-  </div>
-  <div class="card">
-    <h2>Listening stats</h2>
-    <label class="row">
-      <input name="stats_collection_enabled" type="checkbox" {{stats_collection_checked}} />
-      Enable per-user listening stats (monthly + yearly)
-    </label>
-    <p class="hint">Disabled by default. When enabled, the server aggregates playtime by month/year.</p>
-  </div>
-  <div class="card">
-    <div class="row space-between settings-section-heading">
-      <div>
-        <h2>External metadata</h2>
-        <p class="muted">Add providers to fill missing summaries and genres.</p>
-      </div>
-      <button class="button ghost" type="button" id="open-metadata-add">Add source</button>
-    </div>
-    <div class="source-list" id="metadata-sources">
-      {{metadata_sources}}
-    </div>
-    <label for="settings-external-metadata-min-interval-secs">Retry interval (seconds)</label>
-    <input class="obsidian-input" id="settings-external-metadata-min-interval-secs"
-      name="external_metadata_min_interval_secs"
-      type="number"
-      min="1"
-      value="{{external_min_interval_secs}}"
-      required
-    />
-    <label for="settings-external-metadata-timeout-secs">Request timeout (seconds)</label>
-    <input class="obsidian-input" id="settings-external-metadata-timeout-secs"
-      name="external_metadata_timeout_secs"
-      type="number"
-      min="1"
-      value="{{external_timeout_secs}}"
-      required
-    />
-    <label class="row">
-      <input name="external_metadata_on_tag_error" type="checkbox" {{external_tag_error_checked}} />
-      Enrich when tag reading fails
-    </label>
-    <label for="settings-external-metadata-scan-limit">Max items to enrich per scan phase</label>
-    <input class="obsidian-input" id="settings-external-metadata-scan-limit" name="external_metadata_scan_limit" type="number" min="0" value="{{external_scan_limit}}" required />
-    <p class="hint">
-      Normal scans apply this limit separately to artists, MusicBrainz album-artist fixes, and albums.
-      Reindex ignores the limit.
-    </p>
-  </div>
-  <div class="card">
-    <h2>Library maintenance</h2>
-    <div class="stack">
-      <p class="muted">
-        Scan checks for new files and missing metadata. Reindex clears the index and all downloaded
-        metadata/artwork before rescanning.
-      </p>
-      <div class="row">
-        <button class="button" type="submit" formaction="/settings/scan" formmethod="post">
-          Scan library
-        </button>
-        <button
-          class="button warn"
-          type="submit"
-          id="open-reindex"
-          data-action="reindex"
-          formaction="/settings/reindex"
-          formmethod="post"
-        >
-          Reindex library
-        </button>
+      <div class="source-list" id="music-roots" role="list" aria-label="Added music folders">
+        {{music_roots}}
       </div>
     </div>
-  </div>
-  <section class="card" aria-labelledby="vibe-title" id="vibe-settings">
-    <h2 id="vibe-title">VIBE shuffle</h2>
-    <p class="muted">VIBE shuffle picks songs by how they sound and learns from what listeners skip. Each track's sound is indexed first, in the background.</p>
-    <label class="row">
-      <input name="vibe_enabled" type="checkbox" id="vibe-toggle" data-ignore-dirty="true" {{vibe_checked}} />
-      Enable VIBE shuffle (live)
-    </label>
-    <p class="hint">Model: {{vibe_model_label}} (<code>{{vibe_model_name}}</code>), built into this server.</p>
-    <p class="hint" id="vibe-summary" role="status" aria-live="polite"></p>
-    <div class="row" id="vibe-index-controls" {{vibe_controls_hidden}}>
-      <button class="button" type="button" id="vibe-index">Index VIBE embeddings</button>
-      <button class="button ghost" type="button" id="vibe-stop" hidden>Stop indexing</button>
+    <div class="setting">
+      <div class="setting-label"><label for="settings-watch-music">Watch folders for changes</label></div>
+      <div class="setting-control"><input id="settings-watch-music" name="watch_music" type="checkbox" {{watch_checked}} /></div>
     </div>
-    <p class="inline-error" id="vibe-error" role="alert"></p>
-    <label for="settings-vibe-index-workers">Indexing processes while nobody is listening</label>
-    <input class="obsidian-input" id="settings-vibe-index-workers" name="vibe_index_workers" type="number" min="1" max="8" value="{{vibe_index_workers}}" required />
-    <p class="hint">
-      Indexing uses one process while anyone is listening or a library scan runs. Once started, new and changed tracks
-      are indexed after each scan. Stopping keeps the tracks already indexed.
-    </p>
+    <div class="setting">
+      <div class="setting-label"><label for="settings-watch-debounce-secs">Wait after a change</label></div>
+      <div class="setting-control">
+        <input class="obsidian-input size-s" id="settings-watch-debounce-secs" name="watch_debounce_secs" type="number" min="1" value="{{watch_debounce_secs}}" required />
+        <span class="unit">seconds</span>
+      </div>
+    </div>
+    <div class="setting">
+      <div class="setting-label"><span>Scan library</span></div>
+      <div class="setting-control">
+        <button class="button" type="submit" formaction="/settings/scan" formmethod="post">Scan now</button>
+      </div>
+    </div>
   </section>
-<section class="card" aria-labelledby="metadata-backup-title">
-  <h2 id="metadata-backup-title">Metadata backup</h2>
-  <p class="muted">Download descriptions, genres, credits and downloaded artist artwork in portable .phonolite files. Large backups split automatically at the per-file limit.</p>
-  <p class="hint">On a new server, add your music folders and finish scanning, then upload the backup. Restore fills missing fields and keeps unmatched records for future scans. The file is compressed, not encrypted.</p>
-  <div class="stack" id="metadata-backup-controls" data-max-upload-bytes="{{backup_max_upload_bytes}}" data-upload-limit="{{backup_upload_limit}}">
-    <div><button class="button" type="button" id="metadata-backup-download">Download backup</button></div>
-    <div>
-      <button class="button" type="button" id="metadata-backup-upload" aria-describedby="metadata-backup-upload-hint">Upload backup files</button>
-      <input id="metadata-backup-file" type="file" accept=".phonolite,application/vnd.phonolite.metadata" multiple hidden aria-label="Backup files" />
+
+  <section class="settings-group" aria-labelledby="settings-metadata-title">
+    <header><h2 id="settings-metadata-title">Metadata</h2></header>
+    <div class="setting wide">
+      <div class="setting-head">
+        <div class="setting-label"><span>Sources</span></div>
+        <button class="button ghost" type="button" id="open-metadata-add">Add source</button>
+      </div>
+      <div class="source-list" id="metadata-sources">
+        {{metadata_sources}}
+      </div>
     </div>
-    <p class="hint" id="metadata-backup-upload-hint">Up to {{backup_upload_limit}} per file. Choose all parts together, or upload them separately in any order. Restore starts automatically once every part is present and validated. Staged files are kept for 24 hours while this server stays running. Music files and account data are separate.</p>
-    <p class="hint" id="metadata-backup-report" role="status" aria-live="polite"></p>
-    <p class="inline-error" id="metadata-backup-error" role="alert"></p>
-    <div class="stack" id="metadata-backup-jobs" aria-label="Staged backups"></div>
-  </div>
-</section>
-<section class="card" aria-labelledby="server-security-title">
-  <h2 id="server-security-title">Server security</h2>
-  <div class="stack">
-    <p class="muted">Regenerate the certificate and key shared by the API, administration console and audio stream.</p>
-    <p class="hint">This restarts the server, stops playback and signs everyone out. Apps refresh the server key securely when users sign back in. Account passwords, music and library data are preserved.</p>
-    <div><button class="button" type="button" id="open-rotate-keys">Regenerate server keys</button></div>
-    <p class="hint" id="server-security-status" role="status" aria-live="polite"></p>
-    <p class="inline-error" id="server-security-error" role="alert"></p>
-  </div>
-</section>
+    <div class="setting">
+      <div class="setting-label"><label for="settings-external-metadata-on-tag-error">Look up tracks whose tags can't be read</label></div>
+      <div class="setting-control"><input id="settings-external-metadata-on-tag-error" name="external_metadata_on_tag_error" type="checkbox" {{external_tag_error_checked}} /></div>
+    </div>
+    <div class="setting">
+      <div class="setting-label">
+        <label for="settings-external-metadata-scan-limit">Lookups per scan</label>
+        <p class="hint">Reindex ignores this.</p>
+      </div>
+      <div class="setting-control">
+        <input class="obsidian-input size-s" id="settings-external-metadata-scan-limit" name="external_metadata_scan_limit" type="number" min="0" value="{{external_scan_limit}}" required />
+        <span class="unit">per phase</span>
+      </div>
+    </div>
+    <div class="setting">
+      <div class="setting-label"><label for="settings-external-metadata-min-interval-secs">Retry lookups after</label></div>
+      <div class="setting-control">
+        <input class="obsidian-input size-s" id="settings-external-metadata-min-interval-secs" name="external_metadata_min_interval_secs" type="number" min="1" value="{{external_min_interval_secs}}" required />
+        <span class="unit">seconds</span>
+      </div>
+    </div>
+    <div class="setting">
+      <div class="setting-label"><label for="settings-external-metadata-timeout-secs">Request timeout</label></div>
+      <div class="setting-control">
+        <input class="obsidian-input size-s" id="settings-external-metadata-timeout-secs" name="external_metadata_timeout_secs" type="number" min="1" value="{{external_timeout_secs}}" required />
+        <span class="unit">seconds</span>
+      </div>
+    </div>
+  </section>
+
+  <section class="settings-group" aria-labelledby="settings-playback-title" id="vibe-settings">
+    <header><h2 id="settings-playback-title">Playback</h2></header>
+    <div class="setting">
+      <div class="setting-label">
+        <label for="vibe-toggle">VIBE shuffle</label>
+        <p class="hint">Shuffles by how songs sound.</p>
+      </div>
+      <div class="setting-control"><input name="vibe_enabled" type="checkbox" id="vibe-toggle" data-ignore-dirty="true" {{vibe_checked}} /></div>
+    </div>
+    <div class="setting vibe-only" id="vibe-index-controls" {{vibe_controls_hidden}}>
+      <div class="setting-label">
+        <span>Index VIBE Embeddings</span>
+        <p class="hint" id="vibe-summary" role="status" aria-live="polite"></p>
+      </div>
+      <div class="setting-control">
+        <button class="button" type="button" id="vibe-index">Index</button>
+        <button class="button ghost" type="button" id="vibe-stop" hidden>Stop</button>
+      </div>
+      <p class="inline-error" id="vibe-error" role="alert"></p>
+    </div>
+    <div class="setting vibe-only">
+      <div class="setting-label">
+        <label for="settings-vibe-index-workers">Indexing processes when idle</label>
+        <p class="hint">One while anyone is listening.</p>
+      </div>
+      <div class="setting-control">
+        <input class="obsidian-input size-s" id="settings-vibe-index-workers" name="vibe_index_workers" type="number" min="1" max="8" value="{{vibe_index_workers}}" required />
+        <span class="unit">of 8</span>
+      </div>
+    </div>
+    <div class="setting">
+      <div class="setting-label">
+        <label for="settings-stats-collection">Listening stats</label>
+        <p class="hint">Monthly and yearly playtime per user.</p>
+      </div>
+      <div class="setting-control"><input id="settings-stats-collection" name="stats_collection_enabled" type="checkbox" {{stats_collection_checked}} /></div>
+    </div>
+  </section>
+
+  <section class="settings-group" aria-labelledby="settings-server-title" id="server-settings">
+    <header>
+      <h2 id="settings-server-title">Server</h2>
+      <p class="hint"><code>{{config_path}}</code></p>
+    </header>
+    <div class="setting">
+      <div class="setting-label"><label for="port">API port</label></div>
+      <div class="setting-control"><input class="obsidian-input size-s" id="port" name="port" type="number" min="1" max="65535" value="{{port}}" required /></div>
+    </div>
+    <div class="setting">
+      <div class="setting-label"><label for="quic_port">Streaming port</label></div>
+      <div class="setting-control"><input class="obsidian-input size-s" id="quic_port" name="quic_port" type="number" min="1" max="65535" value="{{quic_port}}" required /></div>
+    </div>
+    <div class="setting">
+      <div class="setting-label"><label for="admin_port">Console port</label></div>
+      <div class="setting-control"><input class="obsidian-input size-s" id="admin_port" name="admin_port" type="number" min="1" max="65535" value="{{admin_port}}" required /></div>
+    </div>
+    <div class="setting">
+      <div class="setting-label">
+        <label for="admin_bind_addr">Console address</label>
+        <p class="hint">127.0.0.1 for this computer only.</p>
+      </div>
+      <div class="setting-control"><input class="obsidian-input size-m" id="admin_bind_addr" name="admin_bind_addr" type="text" value="{{admin_bind_addr}}" placeholder="0.0.0.0" required /></div>
+    </div>
+    <div class="setting">
+      <div class="setting-label"><label for="sessions_expire">Sign users out</label></div>
+      <div class="setting-control"><input id="sessions_expire" name="sessions_expire" type="checkbox" {{sessions_expire_checked}} /></div>
+    </div>
+    <div class="setting session-length">
+      <div class="setting-label"><label for="session_ttl_days">Stay signed in for</label></div>
+      <div class="setting-control">
+        <input class="obsidian-input size-s" id="session_ttl_days" name="session_ttl_days" type="number" min="1" value="{{session_ttl_days}}" />
+        <span class="unit">days</span>
+      </div>
+    </div>
+    <div class="setting">
+      <div class="setting-label">
+        <label for="settings-index-path">Index location</label>
+        <p class="hint"><code>{{index_full_path}}</code></p>
+      </div>
+      <div class="setting-control"><input class="obsidian-input" id="settings-index-path" name="index_path" type="text" value="{{index_path}}" required /></div>
+    </div>
+    <div class="setting">
+      <div class="setting-label">
+        <label for="settings-metadata-path">Metadata location</label>
+        <p class="hint"><code>{{metadata_full_path}}</code></p>
+      </div>
+      <div class="setting-control"><input class="obsidian-input" id="settings-metadata-path" name="metadata_path" type="text" value="{{metadata_path}}" required /></div>
+    </div>
+    <div class="setting">
+      <div class="setting-label">
+        <label for="settings-log-dir">Log location</label>
+        <p class="hint"><code>{{log_full_path}}</code></p>
+      </div>
+      <div class="setting-control"><input class="obsidian-input" id="settings-log-dir" name="log_dir" type="text" value="{{log_dir}}" required /></div>
+    </div>
+    <div class="setting">
+      <div class="setting-label"><label for="log-debug-toggle">Debug logging</label></div>
+      <div class="setting-control"><input name="log_debug_enabled" type="checkbox" id="log-debug-toggle" data-ignore-dirty="true" {{log_debug_checked}} /></div>
+    </div>
+  </section>
+
+  <section class="settings-group" aria-labelledby="metadata-backup-title">
+    <header><h2 id="metadata-backup-title">Backup</h2></header>
+    <div class="setting" id="metadata-backup-controls" data-max-upload-bytes="{{backup_max_upload_bytes}}" data-upload-limit="{{backup_upload_limit}}">
+      <div class="setting-label">
+        <span>Metadata and embeddings</span>
+        <p class="hint" id="metadata-backup-upload-hint">Restore fills only what's missing.</p>
+      </div>
+      <div class="setting-control">
+        <button class="button" type="button" id="metadata-backup-download">Download</button>
+        <button class="button ghost" type="button" id="metadata-backup-upload" aria-describedby="metadata-backup-upload-hint">Restore from files</button>
+        <input id="metadata-backup-file" type="file" accept=".phonolite,application/vnd.phonolite.metadata" multiple hidden aria-label="Backup files" />
+      </div>
+      <div class="setting-detail">
+        <p class="hint" id="metadata-backup-report" role="status" aria-live="polite"></p>
+        <p class="inline-error" id="metadata-backup-error" role="alert"></p>
+        <div class="stack" id="metadata-backup-jobs" aria-label="Staged backups"></div>
+      </div>
+    </div>
+  </section>
+
+  <section class="settings-group danger-zone" aria-labelledby="settings-danger-title">
+    <header><h2 id="settings-danger-title">Danger zone</h2></header>
+    <div class="setting">
+      <div class="setting-label">
+        <span>Reindex library</span>
+        <p class="hint">Deletes downloaded metadata and artwork, then rescans.</p>
+      </div>
+      <div class="setting-control">
+        <button class="button warn" type="submit" id="open-reindex" data-action="reindex" formaction="/settings/reindex" formmethod="post">Reindex library</button>
+      </div>
+    </div>
+    <div class="setting">
+      <div class="setting-label">
+        <span>Regenerate server keys</span>
+        <p class="hint">Restarts the server and signs everyone out.</p>
+      </div>
+      <div class="setting-control">
+        <button class="button danger" type="button" id="open-rotate-keys">Regenerate keys</button>
+      </div>
+      <div class="setting-detail">
+        <p class="hint" id="server-security-status" role="status" aria-live="polite"></p>
+        <p class="inline-error" id="server-security-error" role="alert"></p>
+      </div>
+    </div>
+  </section>
 </form>
-<div class="card settings-save" id="settings-save-bar" hidden>
+<div class="card settings-save" id="settings-save-bar" data-restart-required="{{restart_required}}" hidden>
   <div class="row space-between">
-    <div>
-      <h2 id="settings-save-status" aria-live="polite">No unsaved changes</h2>
-      <p class="muted">Settings apply immediately except port and index path.</p>
-    </div>
+    <h2 id="settings-save-status" aria-live="polite">No unsaved changes</h2>
     <button type="submit" form="settings" id="save-settings" class="button" disabled>Save settings</button>
+    <button type="button" id="restart-server" class="button" hidden>Restart</button>
   </div>
 </div>
 <div id="settings-error" class="inline-error" role="alert">{{message}}</div>

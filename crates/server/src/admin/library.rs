@@ -36,6 +36,7 @@ pub async fn admin_library_status(State(state): State<AppState>, headers: Header
 
     let mut response = library_status_snapshot(&state.library_state, &state.shutdown).await;
     response.backup = state.backup_jobs.latest();
+    response.vibe = state.vibe.progress().filter(|_| state.config.read().vibe_enabled);
     Json(response).into_response()
 }
 
@@ -116,6 +117,7 @@ fn library_status_response(library_status: &LibraryStatus) -> LibraryStatusRespo
         progress,
         metadata: None,
         backup: None,
+        vibe: None,
     }
 }
 

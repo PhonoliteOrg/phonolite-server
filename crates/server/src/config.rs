@@ -102,7 +102,10 @@ pub struct ServerConfig {
     pub quic_self_signed: bool,
     pub watch_music: bool,
     pub watch_debounce_secs: u64,
+    /// How long a sign-in lasts while [`ServerConfig::sessions_expire`] is on.
     pub session_ttl_secs: u64,
+    /// Off: sign-ins last until the user signs out or an administrator revokes them.
+    pub sessions_expire: bool,
     pub stats_collection_enabled: bool,
     pub external_metadata_enabled: bool,
     pub external_metadata_sources: Vec<MetadataSourceConfig>,
@@ -129,6 +132,41 @@ pub struct ServerConfig {
     pub vibe_indexing: bool,
     /// VIBE indexing processes while nobody is listening and no scan runs; otherwise indexing uses one.
     pub vibe_index_workers: usize,
+}
+
+/// The settings the server reads once at startup. A saved change to any of them waits for a restart.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct StartupSettings {
+    port: u16,
+    admin_port: u16,
+    admin_bind_addr: Option<IpAddr>,
+    quic_port: u16,
+    index_path: String,
+    log_dir: String,
+}
+
+impl StartupSettings {
+    pub fn of(config: &ServerConfig) -> Self {
+        Self {
+            port: config.port,
+            admin_port: config.admin_port,
+            admin_bind_addr: parse_admin_bind_addr(&config.admin_bind_addr).ok(),
+            quic_port: config.quic_port,
+            index_path: config.index_path.trim().to_owned(),
+            log_dir: config.log_dir.trim().to_owned(),
+        }
+    }
+}
+
+/// How long a new sign-in lasts under `config`, or `None` for until sign-out.
+pub fn session_lifetime(config: &ServerConfig) -> Option<std::time::Duration> {
+    let seconds = if config.session_ttl_secs == 0 {
+        60 * 60 * 24 * 7
+    } else {
+        config.session_ttl_secs
+    };
+
+    config.sessions_expire.then(|| std::time::Duration::from_secs(seconds))
 }
 
 /// The most VIBE indexing processes an administrator can allow.
@@ -164,6 +202,7 @@ impl Default for ServerConfig {
             watch_music: true,
             watch_debounce_secs: 2,
             session_ttl_secs: 60 * 60 * 24 * 7,
+            sessions_expire: true,
             stats_collection_enabled: false,
             external_metadata_enabled: false,
             external_metadata_sources: Vec::new(),
@@ -579,9 +618,75 @@ fn format_bind_target(host: &str, port: u16) -> String {
 #[cfg(test)]
 mod tests {
     use super::{
-        bind_target, load_or_create_config, normalize_music_roots, parse_port, save_config, split_bind_addr, validate_ports, ConfigError,
-        MusicRootConfig, ServerConfig,
+        bind_target, load_or_create_config, normalize_music_roots, parse_port, save_config, session_lifetime, split_bind_addr, validate_ports,
+        ConfigError, MusicRootConfig, ServerConfig, StartupSettings,
     };
+
+    #[test]
+    fn only_settings_read_at_startup_wait_for_a_restart() {
+        let started = ServerConfig::default();
+        let startup = StartupSettings::of(&started);
+        let live = ServerConfig {
+            watch_music: !started.watch_music,
+            session_ttl_secs: 60,
+            sessions_expire: false,
+            metadata_path: "elsewhere".into(),
+            vibe_index_workers: 3,
+            index_path: format!(" {} ", started.index_path),
+            ..started.clone()
+        };
+        assert_eq!(StartupSettings::of(&live), startup);
+        for changed in [
+            ServerConfig {
+                port: started.port + 1,
+                ..started.clone()
+            },
+            ServerConfig {
+                quic_port: started.quic_port + 1,
+                ..started.clone()
+            },
+            ServerConfig {
+                admin_port: started.admin_port + 1,
+                ..started.clone()
+            },
+            ServerConfig {
+                admin_bind_addr: "127.0.0.1".into(),
+                ..started.clone()
+            },
+            ServerConfig {
+                index_path: "other-index".into(),
+                ..started.clone()
+            },
+            ServerConfig {
+                log_dir: "other-logs".into(),
+                ..started.clone()
+            },
+        ] {
+            assert_ne!(StartupSettings::of(&changed), startup);
+        }
+    }
+
+    #[test]
+    fn sign_ins_last_the_saved_length_or_until_sign_out() {
+        let config = ServerConfig::default();
+        assert_eq!(session_lifetime(&config), Some(std::time::Duration::from_secs(7 * 24 * 60 * 60)));
+        assert_eq!(
+            session_lifetime(&ServerConfig {
+                sessions_expire: false,
+                ..config.clone()
+            }),
+            None
+        );
+        assert_eq!(
+            session_lifetime(&ServerConfig {
+                session_ttl_secs: 0,
+                ..config.clone()
+            }),
+            session_lifetime(&config)
+        );
+        let legacy: ServerConfig = serde_yaml::from_str("session_ttl_secs: 3600\n").unwrap();
+        assert!(legacy.sessions_expire, "configs saved before the switch keep expiring");
+    }
 
     #[test]
     fn client_migration_requires_an_explicit_configuration_opt_in() {

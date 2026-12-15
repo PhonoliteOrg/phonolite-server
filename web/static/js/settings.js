@@ -220,6 +220,7 @@ export function setupSettings() {
     document.body.style.setProperty("--settings-save-height", `${saveBar.hidden ? 0 : saveBar.getBoundingClientRect().height}px`);
   }) : null;
   saveBarObserver?.observe(saveBar);
+  const restartButton = document.getElementById("restart-server");
   const debugToggle = document.getElementById("log-debug-toggle");
   const reindexButton = document.getElementById("open-reindex");
   const reindexModal = document.getElementById("modal-reindex");
@@ -227,7 +228,10 @@ export function setupSettings() {
   let initialState = serializeForm();
   let initialValues = captureValues();
   let dirty = false;
+  let changes = 0;
   let saved = false;
+  // Saved settings that only take effect after a restart, including ones saved before this page loaded.
+  let restartRequired = saveBar?.dataset.restartRequired === "true";
   let submitting = false;
   let leavePromise;
   let resolveLeave;
@@ -237,26 +241,35 @@ export function setupSettings() {
   function captureValues() {
     return trackedElements().map((element) => ({ element, value: element.value, checked: element.checked, selected: element.selectedOptions ? Array.from(element.selectedOptions, (option) => option.value) : null }));
   }
-  function serializeForm() {
-    const entries = trackedElements().map((element) => {
+  function fieldEntries() {
+    return trackedElements().map((element) => {
       const type = (element.type || "").toLowerCase();
       const value = type === "checkbox" || type === "radio" ? (element.checked ? "1" : "0") : type === "select-multiple" ? Array.from(element.selectedOptions, (option) => option.value).join(",") : element.value;
       return `${element.name}:${value}`;
     });
-    return entries.sort().join("|");
+  }
+  function serializeForm() {
+    return fieldEntries().sort().join("|");
+  }
+  function countChanges() {
+    const initial = new Set(initialState.split("|"));
+    return fieldEntries().filter((entry) => !initial.has(entry)).length;
   }
   function setDirty(next) {
     dirty = next;
     if (dirty) saved = false;
     document.body.dataset.settingsDirty = String(dirty);
-    const visible = dirty || submitting;
+    const restart = restartRequired && !dirty && !submitting;
+    const visible = dirty || submitting || restart;
     if (saveBar) saveBar.hidden = !visible;
     document.body.dataset.settingsSaveVisible = String(visible);
     const status = document.getElementById("settings-save-status");
-    if (status) status.textContent = dirty ? "Unsaved changes" : saved ? "Settings saved" : "No unsaved changes";
-    if (saveButton) saveButton.disabled = !dirty || submitting;
+    const unsaved = `${changes || 1} unsaved ${changes === 1 ? "change" : "changes"}`;
+    if (status) status.textContent = dirty ? unsaved : restart ? "Restart to apply" : saved ? "Settings saved" : "No unsaved changes";
+    if (saveButton) { saveButton.disabled = !dirty || submitting; saveButton.hidden = restart; }
+    if (restartButton) restartButton.hidden = !restart;
   }
-  function updateDirty() { setDirty(serializeForm() !== initialState); }
+  function updateDirty() { changes = countChanges(); setDirty(serializeForm() !== initialState); }
   function finishLeave(discard) {
     const resolve = resolveLeave;
     resolveLeave = null; leavePromise = null;
@@ -312,12 +325,18 @@ export function setupSettings() {
       const data = await scope.request(action, params);
       if (scope.signal.aborted) return;
       if (isSave) {
-        initialState = savedState; initialValues = savedValues; saved = true; updateDirty();
+        initialState = savedState; initialValues = savedValues; saved = true;
+        if (typeof data.restart_required === "boolean") restartRequired = data.restart_required;
+        updateDirty();
       } else if (data.status === "indexing") scanStarted();
     });
     if (!scope.signal.aborted) { submitting = false; updateDirty(); }
   }
   scope.listen(form, "submit", (event) => { event.preventDefault(); submitSettings(event.submitter); });
+  scope.listen(restartButton, "click", async () => {
+    if (!(await confirmAction({ title: "Restart server?", message: "Everyone listening is interrupted until it is back.", confirmLabel: "Restart server", danger: true })) || scope.signal.aborted) return;
+    scope.run(restartButton, "Restarting server", () => scope.request("/actions/restart", new URLSearchParams()));
+  });
   // Actions outside the settings form share the router's discard dialog.
   scope.listen(document, "submit", async (event) => {
     if (!dirty || event.target === form || event.target.matches("#form-music-root-add, #form-music-root-edit, #form-metadata-add, #form-metadata-edit")) return;

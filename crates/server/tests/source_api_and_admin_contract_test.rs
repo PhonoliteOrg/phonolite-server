@@ -188,7 +188,7 @@ fn admin_router_and_settings_validation_match_requirements() {
             "quic_port must be different from port",
             "quic_port must be different from admin_port",
             "watch_debounce_secs must be a positive number",
-            "session_ttl_secs must be a positive number",
+            "session_ttl_days must be a positive number",
             "external_metadata_min_interval_secs must be a positive number",
             "external_metadata_timeout_secs must be a positive number",
             "external_metadata_scan_limit must be a number",

@@ -185,9 +185,20 @@
   overflow-wrap: anywhere;
 }
 
-.nav-library-status {
-  margin: 0 0 8px;
+/* One line per kind of running work, stacked above the server actions. */
+.nav-status-list {
+  display: grid;
+  gap: 4px;
+  margin-bottom: 8px;
   padding: 0 14px;
+}
+
+.nav-library-status {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 8px;
+  margin: 0;
   color: var(--muted);
   font-size: 12px;
   line-height: 1.5;
@@ -198,28 +209,68 @@
 .nav-library-status[data-status="scanning"],
 .nav-library-status[data-status="backup"],
 .nav-library-status[data-status="backup-waiting"],
-.nav-library-status[data-status="metadata"] {
+.nav-library-status[data-status="metadata"],
+.nav-library-status[data-status="vibe"] {
   color: var(--accent);
 }
 
-.nav-library-status[data-status="scanning"]::after,
-.nav-library-status[data-status="backup"]::after,
-.nav-library-status[data-status="metadata"]::after {
-  content: "";
-  display: inline-block;
-  width: 12px;
-  height: 12px;
-  margin-inline-start: 6px;
-  vertical-align: -2px;
+.nav-library-status[data-status="error"],
+.nav-library-status[data-status="missing"] {
+  color: var(--danger);
+}
+
+.status-progress {
+  position: relative;
+  flex: none;
+  margin-top: 2px;
+  border-radius: 50%;
+}
+
+.status-progress:focus-visible {
+  outline: 1px solid var(--accent);
+  outline-offset: 2px;
+}
+
+/* The count shows on hover or focus, right-aligned so it stays inside the sidebar. */
+.status-progress::after {
+  content: attr(data-tooltip);
+  position: absolute;
+  right: -4px;
+  bottom: calc(100% + 6px);
+  width: max-content;
+  max-width: 220px;
+  padding: 3px 8px;
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-sm);
+  background: var(--surface-raised);
+  color: var(--ink);
+  font-size: 11px;
+  line-height: 1.4;
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity var(--transition);
+}
+
+.status-progress:is(:hover, :focus-visible)::after {
+  opacity: 1;
+}
+
+.status-ring {
+  display: block;
+  width: 14px;
+  height: 14px;
   border: 2px solid var(--border-strong);
   border-top-color: currentColor;
   border-radius: 50%;
   animation: spin 800ms linear infinite;
 }
 
-.nav-library-status[data-status="error"],
-.nav-library-status[data-status="missing"] {
-  color: var(--danger);
+/* A known total turns the spinner into a ring that fills clockwise. */
+.status-ring.determinate {
+  border: 0;
+  background: conic-gradient(currentColor var(--progress, 0%), var(--border-strong) 0);
+  mask: radial-gradient(farthest-side, transparent calc(100% - 3px), #000 calc(100% - 3px));
+  animation: none;
 }
 
 .nav .navigation-toggle,

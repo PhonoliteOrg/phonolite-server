@@ -48,6 +48,8 @@ pub struct AppState {
     pub artwork_cache: Arc<crate::artwork_cache::ArtworkCache>,
     pub vibe: crate::vibe::VibeIndexer,
     pub vibe_sessions: crate::vibe::VibeSessions,
+    /// What the server started with, so the console can tell when saved settings wait for a restart.
+    pub startup: Arc<crate::config::StartupSettings>,
 }
 
 #[derive(Clone)]
@@ -102,6 +104,8 @@ pub struct LibraryStatusResponse {
     pub progress: Option<ScanProgress>,
     pub metadata: Option<AlbumMetadataStatus>,
     pub backup: Option<crate::admin::backup::jobs::Progress>,
+    /// The running VIBE indexing pass, shown beside library work in the sidebar.
+    pub vibe: Option<crate::vibe::ProgressView>,
 }
 
 #[derive(Serialize)]
@@ -217,7 +221,8 @@ pub struct SettingsForm {
     pub quic_port: String,
     pub watch_music: Option<String>,
     pub watch_debounce_secs: String,
-    pub session_ttl_secs: String,
+    pub session_ttl_days: String,
+    pub sessions_expire: Option<String>,
     pub stats_collection_enabled: Option<String>,
     pub external_metadata_enabled: Option<String>,
     pub external_metadata_min_interval_secs: String,

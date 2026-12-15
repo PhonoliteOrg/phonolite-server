@@ -138,9 +138,10 @@ fn metadata_sweep_order_and_per_phase_budget_are_encoded() {
     assert_contains_all(
         &settings,
         &[
-            "Max items to enrich per scan phase",
-            "Normal scans apply this limit separately to artists, MusicBrainz album-artist fixes, and albums.",
-            "Reindex ignores the limit.",
+            "name=\"external_metadata_scan_limit\"",
+            "Lookups per scan",
+            "per phase",
+            "Reindex ignores this.",
         ],
     );
 }
@@ -166,7 +167,9 @@ fn auth_roles_session_tokens_and_admin_cookie_flows_match_requirements() {
             "username.is_empty() || username.len() > 128",
             "user.username.eq_ignore_ascii_case(username)",
             "if user.disabled {",
-            "let expires_at = now + self.session_ttl.as_secs();",
+            "let expires_at = self.session_expiry(now);",
+            "0 => NEVER_EXPIRES,",
+            "session.expires_at.saturating_sub(now).min(MAX_COOKIE_AGE_SECS)",
             "Sha256::digest(token.as_bytes())",
             "struct StoredSession {",
             "TableDefinition::new(\"auth_users_v1\")",

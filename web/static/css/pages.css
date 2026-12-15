@@ -771,42 +771,109 @@
 
 /* Settings and users share dense, readable form and table treatments. */
 #settings {
-  --settings-section-indent: var(--space-5);
-  gap: 24px;
+  gap: var(--space-7);
+  max-width: 880px;
 }
 
-#settings > .card,
-.settings-save {
-  padding: 0;
-  border: 0;
-  background: transparent;
-  box-shadow: none;
-}
-
-#settings > .card {
-  grid-template-columns: var(--settings-section-indent) minmax(0, 1fr);
-  gap: 12px 0;
-}
-
-#settings > .card > * {
-  grid-column: 2;
+/* One heading per group, then one row per setting: what it is on the left, its control on the right. */
+.settings-group {
+  display: grid;
   min-width: 0;
 }
 
-#settings > .card > h3,
-#settings > .card > h2,
-#settings > .card > .settings-section-heading {
-  grid-column: 1 / -1;
-  padding-bottom: 16px;
+.settings-group > header {
+  display: grid;
+  gap: 6px;
+  padding-bottom: var(--space-4);
   border-bottom: 1px solid var(--border);
 }
 
-#settings > .card > label:not(.row) {
-  margin-top: 4px;
+.setting {
+  display: grid;
+  grid-template-columns: minmax(0, 5fr) minmax(0, 6fr);
+  gap: var(--space-2) var(--space-6);
+  align-items: start;
+  padding: var(--space-4) 0;
+  border-bottom: 1px solid var(--border-soft);
 }
 
-#settings .divider {
-  margin-block: 12px;
+.setting.wide {
+  grid-template-columns: minmax(0, 1fr);
+}
+
+.setting-label {
+  display: grid;
+  gap: 4px;
+  min-width: 0;
+}
+
+.setting-label > label,
+.setting-label > span:first-child {
+  color: var(--ink);
+  font-size: 14px;
+}
+
+.setting-control {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-2);
+  min-width: 0;
+}
+
+.setting-control .unit {
+  color: var(--muted);
+  font-size: 13px;
+}
+
+.setting-control input.size-s {
+  width: 12ch;
+}
+
+.setting-control input.size-m {
+  width: 20ch;
+}
+
+/* Reports, errors and staged files under a row span both columns. */
+.setting > .inline-error,
+.setting > .setting-detail {
+  grid-column: 1 / -1;
+}
+
+.setting-detail {
+  display: grid;
+  gap: var(--space-2);
+  min-width: 0;
+}
+
+.setting-detail:not(:has(:not(:empty))) {
+  display: none;
+}
+
+.setting-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-3);
+}
+
+/* Rows that mean nothing while their switch is off. */
+#settings:has(#vibe-toggle:not(:checked)) .vibe-only,
+#settings:has(#sessions_expire:not(:checked)) .session-length {
+  display: none;
+}
+
+.danger-zone > header {
+  border-bottom-color: var(--danger-border);
+}
+
+.danger-zone > header h2 {
+  color: var(--danger);
+}
+
+.danger-zone .setting {
+  border-bottom-color: var(--danger-border);
 }
 
 .settings-save {
@@ -819,7 +886,9 @@
   left: calc(var(--settings-save-offset) + var(--settings-save-outside) + var(--settings-save-gutter));
   right: calc(var(--settings-save-outside) + var(--settings-save-gutter));
   padding: 16px 0;
+  border: 0;
   background: var(--bg);
+  box-shadow: none;
 }
 
 body[data-page="settings"][data-settings-save-visible="true"] .content {
@@ -834,8 +903,8 @@ body[data-page="settings"][data-settings-save-visible="true"] .content {
 }
 
 @media (max-width: 720px) {
-  #settings {
-    --settings-section-indent: var(--space-4);
+  .setting {
+    grid-template-columns: minmax(0, 1fr);
   }
 
   .library-search-result {
@@ -946,11 +1015,6 @@ body[data-page="settings"][data-settings-save-visible="true"] .content {
   font-size: 20px;
 }
 
-.settings-save .muted {
-  margin-top: 4px;
-  font-size: 12px;
-}
-
 .settings-save .button:disabled:not(.is-busy) {
   border-color: var(--border);
   background: transparent;
@@ -960,17 +1024,6 @@ body[data-page="settings"][data-settings-save-visible="true"] .content {
 
 #settings-error:not(:empty) {
   display: block;
-}
-
-.field-row {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 16px;
-}
-
-.server-card .field-row input {
-  width: 200px;
 }
 
 .source-list {
@@ -1546,16 +1599,6 @@ body[data-page="logs"] .content > .inline-error {
   .artist-header-dynamic {
     min-height: 220px;
     padding: 24px;
-  }
-
-  .field-row {
-    align-items: stretch;
-    flex-direction: column;
-    gap: 6px;
-  }
-
-  .server-card .field-row input {
-    width: 100%;
   }
 
   .source-row {

@@ -758,7 +758,7 @@ test("navigation drawers and dialogs trap focus, restore nested focus, and handl
   document.emit("keydown", { key: "Escape", preventDefault() {} });
 });
 
-function settingsHarness({ security = false } = {}) {
+function settingsHarness({ security = false, restartRequired = false } = {}) {
   const document = new Events();
   document.body = new Element();
   const content = new Element();
@@ -774,7 +774,11 @@ function settingsHarness({ security = false } = {}) {
   const status = new Element();
   const formError = new Element();
   const saveBar = new Element();
-  saveBar.append(save, status);
+  saveBar.dataset.restartRequired = String(restartRequired);
+  const restart = new Element();
+  restart.tagName = "BUTTON";
+  restart.id = "restart-server";
+  saveBar.append(save, restart, status);
   const unsaved = new Element();
   unsaved.className = "modal";
   unsaved.id = "modal-unsaved";
@@ -787,7 +791,7 @@ function settingsHarness({ security = false } = {}) {
   unsaved.append(card);
   content.append(form, saveBar, formError);
   document.body.append(content, unsaved);
-  const nodes = { settings: form, "settings-save-bar": saveBar, "save-settings": save, "settings-save-status": status, "settings-error": formError, "modal-unsaved": unsaved, "unsaved-discard": discard, "unsaved-stay": stay };
+  const nodes = { settings: form, "settings-save-bar": saveBar, "save-settings": save, "restart-server": restart, "settings-save-status": status, "settings-error": formError, "modal-unsaved": unsaved, "unsaved-discard": discard, "unsaved-stay": stay };
   if (security) {
     for (const id of ["open-rotate-keys", "modal-rotate-keys", "form-rotate-keys", "rotate-keys-password", "rotate-keys-confirm", "confirm-rotate-keys", "rotate-keys-error", "server-security-status", "server-security-error"]) {
       nodes[id] = new Element(); nodes[id].id = id;
@@ -828,7 +832,7 @@ function settingsHarness({ security = false } = {}) {
   configureNavigation({ refresh() { refreshes++; return Promise.resolve(true); } });
   const lifecycle = setupSettings();
   return {
-    document, window, content, form, formError, port, save, saveBar, status, unsaved, discard, stay, requests, lifecycle, nodes,
+    document, window, content, form, formError, port, save, restart, saveBar, status, unsaved, discard, stay, requests, lifecycle, nodes,
     refreshes: () => refreshes,
     edit(value) { port.value = value; form.emit("input"); },
     submit() { form.emit("submit", { submitter: save, preventDefault() {} }); },
@@ -897,7 +901,7 @@ test("Settings POST suppresses duplicate saves and keeps edits made while the re
   assert.equal(refreshes(), 0);
   assert.equal(document.body.dataset.settingsDirty, "true");
   assert.equal(saveBar.hidden, false, "edits made during saving still need the bar");
-  assert.equal(status.textContent, "Unsaved changes");
+  assert.equal(status.textContent, "1 unsaved change");
   assert.deepEqual(content.children, initialNodes);
   submit();
   requests[1].resolve(response({ ok: true }));
@@ -914,6 +918,38 @@ test("Settings POST suppresses duplicate saves and keeps edits made while the re
   edit("9500");
   assert.equal(status.textContent, "No unsaved changes", "undoing a later edit is not a new save");
   assert.equal(save.disabled, true);
+  lifecycle.dispose();
+});
+
+test("Settings saved for after a restart keep the bar on a Restart button until edited again", async () => {
+  const { save, restart, saveBar, status, requests, lifecycle, edit, submit } = settingsHarness();
+  assert.equal(restart.hidden, true);
+  edit("9000");
+  assert.equal(status.textContent, "1 unsaved change");
+  submit();
+  requests[0].resolve(response({ ok: true, restart_required: true }));
+  await settle();
+  assert.equal(saveBar.hidden, false, "a pending restart keeps the bar up");
+  assert.equal(status.textContent, "Restart to apply");
+  assert.equal(save.hidden, true);
+  assert.equal(restart.hidden, false);
+  edit("9500");
+  assert.equal(status.textContent, "1 unsaved change", "new edits come before the restart");
+  assert.equal(save.hidden, false);
+  assert.equal(restart.hidden, true);
+  submit();
+  requests[1].resolve(response({ ok: true, restart_required: false }));
+  await settle();
+  assert.equal(saveBar.hidden, true, "putting the startup values back needs no restart");
+  assert.equal(restart.hidden, true);
+  lifecycle.dispose();
+});
+
+test("Settings shows a restart left over from an earlier save as soon as the page opens", () => {
+  const { saveBar, status, restart, lifecycle } = settingsHarness({ restartRequired: true });
+  assert.equal(saveBar.hidden, false);
+  assert.equal(status.textContent, "Restart to apply");
+  assert.equal(restart.hidden, false);
   lifecycle.dispose();
 });
 

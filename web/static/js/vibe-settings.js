@@ -1,6 +1,6 @@
 import { clearInlineError, fetchJson, showInlineError, startPolling } from "./shared.js";
 
-// The VIBE card on the settings page: the live switch, the index and stop buttons, and counts polled while the page is
+// The VIBE rows on the settings page: the live switch, the index and stop buttons, and counts polled while the page is
 // open. Every change answers with the new status, so the card always shows what the server holds.
 export function setupVibeSettings(scope) {
   const toggle = document.getElementById("vibe-toggle");
@@ -12,22 +12,12 @@ export function setupVibeSettings(scope) {
   if (!toggle || !controls || !indexButton || !stopButton || !summary || !error) return;
   const count = new Intl.NumberFormat();
 
+  // Progress of a running pass shows in the sidebar; this row holds what is already done.
   function describe(status) {
-    if (!status.enabled) return "VIBE shuffle is off.";
-    const parts = [];
-    if (status.progress) {
-      const { total, indexed, unreadable } = status.progress;
-      parts.push(`Indexing: ${count.format(indexed + unreadable)} of ${count.format(total)} tracks done.`);
-    }
-    const counts = status.summary;
-    if (counts) {
-      parts.push(`${count.format(counts.indexed)} of ${count.format(counts.tracks)} tracks indexed, ${count.format(counts.waiting)} waiting.`);
-      if (counts.unreadable) parts.push(`${count.format(counts.unreadable)} could not be read; indexing again retries them.`);
-    } else {
-      parts.push("Track counts appear once the library is ready.");
-    }
-    if (status.indexing && !status.running) parts.push("New and changed tracks are indexed after each scan.");
-    return parts.join(" ");
+    const counts = status.enabled ? status.summary : null;
+    if (!counts) return "";
+    const unreadable = counts.unreadable ? ` ${count.format(counts.unreadable)} unreadable.` : "";
+    return `${count.format(counts.indexed)} of ${count.format(counts.tracks)} indexed.${unreadable}`;
   }
 
   function render(status) {

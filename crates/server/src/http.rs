@@ -1,7 +1,5 @@
 //! Shared HTTP response and session-header behavior used by both transports.
 
-use std::time::Duration;
-
 use axum::body::Body;
 use axum::http::{header, uri::Authority, HeaderMap, HeaderValue, Request, StatusCode};
 use axum::response::{Html, IntoResponse, Response};
@@ -178,11 +176,17 @@ fn parse_cookie_value(cookie: &str, name: &str) -> Option<String> {
     None
 }
 
-pub fn session_cookie_header(session: &SessionToken, ttl: Duration) -> HeaderValue {
+/// Browsers keep a cookie for at most 400 days, so a sign-in that outlasts that asks for the longest they allow.
+const MAX_COOKIE_AGE_SECS: u64 = 400 * 24 * 60 * 60;
+
+pub fn session_cookie_header(session: &SessionToken) -> HeaderValue {
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |elapsed| elapsed.as_secs());
+    let max_age = session.expires_at.saturating_sub(now).min(MAX_COOKIE_AGE_SECS);
     let value = format!(
         "phonolite_session={}; Path=/; Secure; HttpOnly; SameSite=Strict; Max-Age={}",
-        session.token,
-        ttl.as_secs()
+        session.token, max_age
     );
     HeaderValue::from_str(&value).unwrap_or_else(|_| HeaderValue::from_static("phonolite_session=invalid; Path=/; Secure; HttpOnly; SameSite=Strict"))
 }
@@ -294,5 +298,29 @@ mod response_tests {
         assert_eq!(response.status(), StatusCode::SEE_OTHER);
         assert_eq!(response.headers()[header::LOCATION], "/library?search=a%20b");
         assert_eq!(super::redirect_to("/bad\r\nvalue").headers()[header::LOCATION], "/");
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{session_cookie_header, MAX_COOKIE_AGE_SECS};
+    use crate::auth::{SessionToken, NEVER_EXPIRES};
+
+    fn max_age(expires_at: u64) -> u64 {
+        let session = SessionToken {
+            token: "token".into(),
+            user_id: "user".into(),
+            expires_at,
+        };
+        let header = session_cookie_header(&session);
+        header.to_str().unwrap().rsplit("Max-Age=").next().unwrap().parse().unwrap()
+    }
+
+    #[test]
+    fn the_cookie_lasts_as_long_as_the_sign_in_up_to_the_browser_limit() {
+        let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_secs();
+        assert!((3599..=3600).contains(&max_age(now + 3600)));
+        assert_eq!(max_age(NEVER_EXPIRES), MAX_COOKIE_AGE_SECS);
+        assert_eq!(max_age(now.saturating_sub(10)), 0);
     }
 }

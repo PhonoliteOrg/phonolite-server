@@ -22,6 +22,6 @@ mod tests;
 mod weights;
 
 pub(crate) use embedding::{embed_file, offline_model, TrackEmbedding, MODEL};
-pub(crate) use indexer::{scan_finished, VibeIndexer, VibeStatus};
+pub(crate) use indexer::{scan_finished, ProgressView, VibeIndexer, VibeStatus};
 pub(crate) use pass::PassKind;
 pub(crate) use sessions::{Owner, Picks, Report, VibeSessionError, VibeSessions};

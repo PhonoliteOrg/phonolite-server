@@ -36,7 +36,7 @@ impl AuthStore {
         let token_str = generate_token();
         let txn = ::library::begin_write(&self.db).map_err(|e| AuthError::DbError(e.to_string()))?;
         let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_secs();
-        let expires_at = now + self.session_ttl.as_secs();
+        let expires_at = self.session_expiry(now);
 
         let session = SessionToken {
             token: token_str.clone(),

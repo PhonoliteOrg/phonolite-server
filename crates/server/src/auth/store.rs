@@ -1,4 +1,5 @@
 use std::collections::{HashMap, HashSet};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
@@ -15,6 +16,9 @@ pub(crate) const CONSOLE_SESSIONS_TABLE: TableDefinition<&str, &str> = TableDefi
 pub(crate) const USER_ACTIVITY_TABLE: TableDefinition<&str, &[u8]> = TableDefinition::new("auth_user_activity_v1");
 pub(crate) const SECURITY_TABLE: TableDefinition<&str, &[u8]> = TableDefinition::new("auth_security_v1");
 pub(crate) const OPAQUE_TABLE: TableDefinition<&str, &[u8]> = TableDefinition::new("auth_opaque_credentials_v1");
+
+/// The expiry of a sign-in that lasts until sign-out: the last second of 9999, which every client can still represent.
+pub const NEVER_EXPIRES: u64 = 253_402_300_799;
 
 pub(crate) fn is_unsupported_auth_table(name: &str) -> bool {
     matches!(name, "users" | "sessions" | "security_v1" | "opaque_credentials_v1")
@@ -90,7 +94,8 @@ impl std::error::Error for AuthError {}
 #[derive(Clone)]
 pub struct AuthStore {
     pub(crate) db: Arc<Database>,
-    pub(super) session_ttl: Duration,
+    /// Seconds a new sign-in lasts; 0 means until sign-out. Shared by clones, so a saved setting reaches every holder.
+    pub(super) session_ttl: Arc<AtomicU64>,
     presence: crate::presence::SessionPresence,
     pub(super) access_changes: notifications::AccountNotifications,
 }
@@ -109,7 +114,7 @@ impl AuthStore {
     pub fn new(db: Arc<Database>, session_ttl: Duration) -> Self {
         Self {
             db,
-            session_ttl,
+            session_ttl: Arc::new(AtomicU64::new(session_ttl.as_secs().max(1))),
             presence: Default::default(),
             access_changes: Default::default(),
         }
@@ -267,8 +272,18 @@ impl AuthStore {
         Ok(())
     }
 
-    pub fn session_ttl(&self) -> Duration {
-        self.session_ttl
+    /// Applies to sign-ins from now on; existing sign-ins keep the expiry they were given. `None` means until sign-out.
+    pub fn set_session_lifetime(&self, lifetime: Option<Duration>) {
+        let seconds = lifetime.map_or(0, |lifetime| lifetime.as_secs().max(1));
+        self.session_ttl.store(seconds, Ordering::Release);
+    }
+
+    /// When a sign-in made at `now` expires.
+    pub(super) fn session_expiry(&self, now: u64) -> u64 {
+        match self.session_ttl.load(Ordering::Acquire) {
+            0 => NEVER_EXPIRES,
+            seconds => now.saturating_add(seconds).min(NEVER_EXPIRES),
+        }
     }
 
     pub fn ensure_superadmin(&self) -> Result<(), AuthError> {
