@@ -223,7 +223,8 @@ button,
   justify-content: center;
   gap: 8px;
   min-height: 42px;
-  padding: 9px 18px;
+  /* Rajdhani's tall descent lifts the letters; 0.125em more padding on top centres them optically. */
+  padding: calc(9px + 0.125em) 18px calc(9px - 0.125em);
   border: 1px solid var(--accent);
   border-radius: var(--radius-sm);
   background: var(--accent);
@@ -237,6 +238,11 @@ button,
   text-align: center;
   cursor: pointer;
   transition: background var(--transition), color var(--transition), border-color var(--transition);
+}
+
+/* Letter spacing also follows the last letter; matching it before the first keeps the label centred. */
+.button {
+  text-indent: 0.05em;
 }
 
 button:hover,
@@ -334,7 +340,7 @@ input.file-input[type="file"] {
 
 .button.small {
   min-height: 36px;
-  padding: 6px 12px;
+  padding: calc(6px + 0.125em) 12px calc(6px - 0.125em);
   font-size: 13px;
 }
 
