@@ -637,6 +637,26 @@ mod tests {
 
             (count, bytes)
         }
+
+        /// File timestamps advance in coarse steps (about 16 ms on Windows),
+        /// so a change made right after a publication can leave the directory
+        /// with the timestamp the inventory recorded. Wait until a new file
+        /// beside the directory gets a later timestamp before changing it.
+        fn wait_past(&self, recorded: Option<SystemTime>) {
+            let probe = self.0.with_extension("probe");
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+            loop {
+                std::fs::write(&probe, []).unwrap();
+                let stamp = std::fs::metadata(&probe).unwrap().modified().ok();
+                std::fs::remove_file(&probe).unwrap();
+                if stamp > recorded {
+                    return;
+                }
+
+                assert!(std::time::Instant::now() < deadline, "file timestamps did not advance");
+                std::thread::sleep(std::time::Duration::from_millis(2));
+            }
+        }
     }
 
     impl Drop for InventoryDirectory {
@@ -709,11 +729,13 @@ mod tests {
         let directory = InventoryDirectory::new();
         let mut inventory = ThumbnailInventory::default();
         let first = directory.publish(&mut inventory, "first", 4, 32).unwrap();
+        directory.wait_past(inventory.modified);
         std::fs::write(directory.0.join("external.png"), [0; 8]).unwrap();
         directory.publish(&mut inventory, "next", 4, 32).unwrap();
 
         assert_eq!(inventory.scans, 2);
         assert_eq!(directory.actual_usage(), (inventory.count, inventory.bytes));
+        directory.wait_past(inventory.modified);
         std::fs::remove_file(first).unwrap();
         directory.publish(&mut inventory, "last", 4, 32).unwrap();
 

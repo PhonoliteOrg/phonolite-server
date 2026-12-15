@@ -46,12 +46,3 @@ pub fn assert_contains_in_order(haystack: &str, needles: &[&str]) {
         offset += index + needle.len();
     }
 }
-
-pub fn requirement_lines(prefix: &str) -> Vec<String> {
-    let marker = format!("- {}", prefix);
-    read_repo_file("REQUIREMENTS.md")
-        .lines()
-        .filter(|line| line.starts_with(&marker))
-        .map(|line| line.to_string())
-        .collect()
-}
