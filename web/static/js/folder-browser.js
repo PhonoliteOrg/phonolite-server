@@ -35,6 +35,7 @@ export function setupFolderBrowser(modal, scope) {
   const list = find("music-root-browser-list");
   const add = find("music-root-add-submit");
   const error = find("music-root-add-error");
+  const icons = find("music-root-browser-icons")?.innerHTML ?? "";
   if (![path, selection, status, list, add].every(Boolean)) return null;
 
   let request;
@@ -68,7 +69,7 @@ export function setupFolderBrowser(modal, scope) {
         button.setAttribute("aria-current", "location");
         selected = button;
       }
-      button.innerHTML = '<svg class="folder-browser-toggle" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true"><path d="m9 5 7 7-7 7"/></svg><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true"><path d="M3 7V5a1 1 0 0 1 1-1h6l2 3h8a1 1 0 0 1 1 1v11a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1Z"/></svg>';
+      button.innerHTML = icons;
       const name = document.createElement("span");
       name.textContent = node.name;
       button.append(name);

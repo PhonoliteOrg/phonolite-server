@@ -150,10 +150,42 @@ pub fn apply_template(mut template: String, replacements: &[(&str, String)]) -> 
 }
 
 pub fn load_template(_state: &AppState, name: &str) -> Result<String, String> {
-    WebAssets::configured()
-        .get(name)
-        .ok_or_else(|| format!("template not found: {name}"))?
-        .text()
+    let assets = WebAssets::configured();
+    let template = assets.get(name).ok_or_else(|| format!("template not found: {name}"))?.text()?;
+    insert_icons(template, |icon| icon_svg(&assets, icon))
+}
+
+fn icon_svg(assets: &WebAssets, icon: &str) -> Result<String, String> {
+    let file = format!("static/icons/{icon}.svg");
+    assets.get(&file).ok_or_else(|| format!("icon not found: {file}"))?.text()
+}
+
+#[cfg(test)]
+pub(crate) fn with_icons(template: &str) -> String {
+    let assets = WebAssets::default();
+    insert_icons(template.to_string(), |icon| icon_svg(&assets, icon)).unwrap()
+}
+
+const ICON_PLACEHOLDER: &str = "{{icon:";
+
+// Templates share the app's vendored SVGs, e.g. `{{icon:lucide/x}}`, before page values are filled in.
+fn insert_icons(template: String, mut icon: impl FnMut(&str) -> Result<String, String>) -> Result<String, String> {
+    if !template.contains(ICON_PLACEHOLDER) {
+        return Ok(template);
+    }
+
+    let mut out = String::with_capacity(template.len());
+    let mut rest = template.as_str();
+    while let Some(start) = rest.find(ICON_PLACEHOLDER) {
+        out.push_str(&rest[..start]);
+        let name_and_rest = &rest[start + ICON_PLACEHOLDER.len()..];
+        let end = name_and_rest.find("}}").ok_or("unclosed icon placeholder")?;
+        out.push_str(icon(&name_and_rest[..end])?.trim_end());
+        rest = &name_and_rest[end + 2..];
+    }
+
+    out.push_str(rest);
+    Ok(out)
 }
 
 pub fn url_escape(input: &str) -> String {
@@ -220,7 +252,7 @@ mod tests {
             title,
             "<article>Page content</article>",
             layout,
-            include_str!("../../../../web/templates/partials/nav.html").to_string(),
+            super::with_icons(include_str!("../../../../web/templates/partials/nav.html")),
             include_str!("../../../../web/templates/partials/footer.html"),
         )
     }
@@ -255,6 +287,37 @@ mod tests {
             assert!(!html.contains("data-action=\"restart\""));
             assert!(!html.contains("data-action=\"shutdown\""));
             assert!(!html.contains("{{"));
+        }
+    }
+
+    #[test]
+    fn templates_name_icons_from_the_vendored_set() {
+        let html = super::insert_icons("<a>{{icon:lucide/x}}{{label}}{{icon:tabler/edit}}</a>".to_string(), |name| {
+            Ok(format!("<svg data-icon=\"{name}\"></svg>\n"))
+        })
+        .unwrap();
+        assert_eq!(
+            html,
+            "<a><svg data-icon=\"lucide/x\"></svg>{{label}}<svg data-icon=\"tabler/edit\"></svg></a>"
+        );
+        assert!(super::insert_icons("{{icon:lucide/x".to_string(), |_| Ok(String::new())).is_err());
+
+        let assets = super::WebAssets::default();
+        for name in super::super::web_assets::embedded_names().filter(|name| name.starts_with("templates/")) {
+            let html = super::with_icons(&assets.get(name).unwrap().text().unwrap());
+            assert!(!html.contains(super::ICON_PLACEHOLDER), "{name}");
+        }
+
+        for name in super::super::web_assets::embedded_names().filter(|name| name.starts_with("static/icons/") && name.ends_with(".svg")) {
+            let svg = assets.get(name).unwrap().text().unwrap();
+            for attribute in [
+                r#"aria-hidden="true""#,
+                r#"focusable="false""#,
+                r#"stroke-width="2""#,
+                r#"viewBox="0 0 24 24""#,
+            ] {
+                assert!(svg.contains(attribute), "{name} lacks {attribute}");
+            }
         }
     }
 

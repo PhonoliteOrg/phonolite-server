@@ -539,17 +539,8 @@ fn render_user_rows_html(row_template: &str, users: &[AuthUser], activity: &Hash
                 username
             )
         };
-        let edit_icon = concat!(
-            r#"<svg viewBox="0 0 24 24" aria-hidden="true" focusable="false">"#,
-            r#"<path d="M3 17.25V21h3.75L17.81 9.94l-3.75-3.75L3 17.25zm2.92 "#,
-            r#"2.83H5v-.92l9.06-9.06.92.92L5.92 20.08zM20.71 7.04a1.003 1.003 0 0 0 "#,
-            r#"0-1.42l-2.34-2.34a1.003 1.003 0 0 0-1.42 0l-1.83 1.83 3.75 3.75 1.84-1.82z"/></svg>"#
-        );
-        let delete_icon = concat!(
-            r#"<svg viewBox="0 0 24 24" aria-hidden="true" focusable="false">"#,
-            r#"<path d="M9 3h6l1 2h4v2h-2v12a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2V7H4V5h4l1-2zm1 6h2v9h-2V9zm4 "#,
-            r#"0h2v9h-2V9z"/></svg>"#
-        );
+        let edit_icon = include_str!("../../../../web/static/icons/tabler/edit.svg").trim_end();
+        let delete_icon = include_str!("../../../../web/static/icons/lucide/trash-2.svg").trim_end();
         let edit_button = if can_edit {
             format!(
                 concat!(
@@ -568,13 +559,13 @@ fn render_user_rows_html(row_template: &str, users: &[AuthUser], activity: &Hash
             )
         };
         let sessions_button = if can_edit {
-            concat!(
-                r#"<button type="button" class="icon-button" data-action="revoke-sessions" title="Sign out all "#,
-                r#"app sessions" aria-label="Sign out all app sessions">"#,
-                r#"<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 3h10v2H5v14h8v2H3V3zm13 4 5 5-5 "#,
-                r#"5-1.4-1.4 2.6-2.6H9v-2h8.2l-2.6-2.6L16 7z"/></svg></button>"#
+            format!(
+                concat!(
+                    r#"<button type="button" class="icon-button" data-action="revoke-sessions" title="Sign out all "#,
+                    r#"app sessions" aria-label="Sign out all app sessions">{}</button>"#
+                ),
+                include_str!("../../../../web/static/icons/lucide/log-out.svg").trim_end()
             )
-            .to_string()
         } else {
             String::new()
         };

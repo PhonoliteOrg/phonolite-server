@@ -44,16 +44,11 @@
   min-width: 0;
 }
 
-.server-actions-symbol {
+.server-actions-heading > svg {
   width: 24px;
   height: 24px;
   flex-shrink: 0;
   color: var(--accent);
-  fill: none;
-  stroke: currentColor;
-  stroke-width: 1.7;
-  stroke-linecap: round;
-  stroke-linejoin: round;
 }
 
 .server-actions-card .server-actions-description {
@@ -120,15 +115,10 @@
   background: transparent;
 }
 
-.server-action-icon {
+.server-action > svg {
   width: 20px;
   height: 20px;
   flex-shrink: 0;
-  fill: none;
-  stroke: currentColor;
-  stroke-width: 1.7;
-  stroke-linecap: round;
-  stroke-linejoin: round;
 }
 
 .server-action-copy {
@@ -986,16 +976,16 @@ body[data-page="settings"][data-settings-save-visible="true"] .content {
   overflow-wrap: anywhere;
 }
 
-.folder-browser-entry .folder-browser-toggle {
+.folder-browser-entry .lucide-chevron-right {
   width: 12px;
   height: 12px;
 }
 
-.folder-browser-entry[aria-expanded="true"] .folder-browser-toggle {
+.folder-browser-entry[aria-expanded="true"] .lucide-chevron-right {
   transform: rotate(90deg);
 }
 
-.folder-browser-entry[data-empty="true"] .folder-browser-toggle {
+.folder-browser-entry[data-empty="true"] .lucide-chevron-right {
   visibility: hidden;
 }
 
@@ -1071,7 +1061,7 @@ body[data-page="settings"][data-settings-save-visible="true"] .content {
   border-top: 1px solid var(--border);
 }
 
-.music-root-icon {
+.music-root-row > svg {
   display: block;
   width: 24px;
   height: 24px;

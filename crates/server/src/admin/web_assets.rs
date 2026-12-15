@@ -32,6 +32,11 @@ impl WebAssets {
     }
 }
 
+#[cfg(test)]
+pub(super) fn embedded_names() -> impl Iterator<Item = &'static str> {
+    EMBEDDED_WEB_ASSETS.iter().map(|(name, _)| *name)
+}
+
 pub(super) enum WebAsset {
     Embedded(&'static [u8]),
     File(PathBuf),

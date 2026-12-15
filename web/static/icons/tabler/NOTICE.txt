@@ -1,0 +1,7 @@
+Tabler Icons
+Source: https://github.com/tabler/tabler-icons
+License: MIT; see LICENSE.
+
+edit.svg and reload.svg are copied from the listening app's bundled Tabler icons,
+where they mark editing and server refresh. Accessibility attributes are added for
+inline use in the server console.

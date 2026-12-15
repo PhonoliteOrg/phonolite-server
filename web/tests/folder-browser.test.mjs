@@ -38,6 +38,8 @@ const originals = { document: globalThis.document, window: globalThis.window, fe
 afterEach(() => Object.assign(globalThis, originals));
 const settle = () => new Promise((resolve) => setImmediate(resolve));
 
+const folderIcons = '<svg class="lucide lucide-chevron-right"></svg><svg class="lucide lucide-folder"></svg>';
+
 function harness() {
   const modal = new Element();
   const ids = ["add-path", "add-selection", "browser-status", "browser-list", "add-submit", "add-error"];
@@ -46,6 +48,9 @@ function harness() {
     modal.append(element);
     return [id, element];
   }));
+  const icons = new Element("template", "music-root-browser-icons");
+  icons.innerHTML = folderIcons;
+  modal.append(icons);
   const controller = new AbortController();
   const removers = [];
   const scope = {
@@ -134,7 +139,7 @@ test("typing invalidates selection; Enter opens encoded paths without submitting
   assert.equal(h.picker.canSubmit(), true);
   const child = h.buttons().find((button) => button.dataset.folderPath.endsWith("/<script> & music"));
   assert.equal(child.children[0].textContent, "<script> & music");
-  assert.equal(child.innerHTML.includes("<script>"), false);
+  assert.equal(child.innerHTML, folderIcons, "entries use the page's vendored icons");
   h.dispose();
 });
 
