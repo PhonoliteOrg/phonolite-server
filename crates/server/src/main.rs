@@ -76,6 +76,11 @@ use stats_store::StatsStore;
 use stream_cache::StreamCache;
 use user_data::UserDataStore;
 
+/// glibc's allocator keeps freed memory in per-thread arenas, so the server's resident memory climbed by gigabytes under
+/// steady catalogue reads. mimalloc returns freed pages to the system.
+#[global_allocator]
+static ALLOCATOR: mimalloc::MiMalloc = mimalloc::MiMalloc;
+
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     // Worker mode accepts only isolated input and never opens server state.
     if let Some(result) = watch::dispatch_if_worker() {
